@@ -1,26 +1,24 @@
 # Estado del proyecto
 
 > **Para la IA:** leer al inicio de cada sesión de este proyecto y actualizar al final.
-> **Última actualización:** 2026-11-18
+> **Última actualización:** 2026-11-18 (tarde)
 
 ## Dónde estamos
 
-- Versión: **0.7.1** (cliente de música con React + Vite + Tauri)
-- Último cambio: movido a `apps/menta` desde `~/Documentos/VisualStudio/MusicApp`.
-  Las claves de API se pegan en la app (panel *Claves de API*) y ya no van
-  dentro del instalador. Preparado como repositorio git para subir a GitHub.
-  Icono nuevo original (`icon-source.svg`) en lugar de la foto de Pinterest.
-  README reescrito como documentación de portafolio, contrastado con el código.
-- ¿Funciona? Sí: `npm run lint` y `npm run build` pasan.
+- Versión: **0.7.1**, publicada en <https://github.com/adrianalvarezhermoza-mint/menta> (público).
+- Último cambio: claves de API desde la app (botón de llave junto a
+  Personalizar), icono de calavera de Openclipart (dominio público), README de
+  portafolio con capturas, barra lateral que cabe en ventanas bajas.
+- ¿Funciona? Sí: lint y build pasan; reproducción, letras, CyberMint, VHS y
+  NTS Channels comprobados en la app; panel de claves comprobado en la web.
 
 ## Próxima acción
 
-1. Crear el repositorio vacío en GitHub y hacer el primer `git push`.
-2. Recompilar el instalador (`npm run tauri build`): el `.deb` de `instalador/`
-   es antiguo, **lleva las claves dentro** (no publicarlo nunca) y aún trae el
-   icono viejo en la ventana. Los iconos del escritorio y la barra ya se
-   instalaron en `~/.local/share/icons` (reiniciar Cinnamon para verlos).
-3. (Opcional) Mover `~/.rustup` y `~/.cargo` (1,7 GB) a `toolchains/` para liberar el home.
+1. Instalar el `.deb` nuevo de `instalador/` y pegar las claves en el panel de la llave.
+2. Para publicar cambios: `git add -A && git commit -m "…" && git push`.
+3. (Opcional) Probar si la ventana sin transparencia consume menos al reproducir
+   (Xorg sube a ~32 % mientras suena).
+4. (Opcional) Mover `~/.rustup` y `~/.cargo` (1,7 GB) a `toolchains/`.
 
 ## Decisiones tomadas
 
