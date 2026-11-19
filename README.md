@@ -2,7 +2,7 @@
   <img src="src-tauri/icons/128x128.png" alt="Icono de Menta" width="96" height="96">
 </p>
 
-# Menta
+# Menta: reproductor de música para descubrir artistas nuevos
 
 **Menta** es un cliente de música de escritorio pensado para **descubrir música
 nueva**, no para repetir la que ya escuchas. Las plataformas comerciales tienden

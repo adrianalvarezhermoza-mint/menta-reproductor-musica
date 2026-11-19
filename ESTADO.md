@@ -5,7 +5,7 @@
 
 ## Dónde estamos
 
-- Versión: **0.7.1**, publicada en <https://github.com/adrianalvarezhermoza-mint/menta> (público).
+- Versión: **0.7.1**, publicada en <https://github.com/adrianalvarezhermoza-mint/menta-reproductor-musica> (público).
 - Último cambio: claves de API desde la app (botón de llave junto a
   Personalizar), icono de calavera de Openclipart (dominio público), README de
   portafolio con capturas, barra lateral que cabe en ventanas bajas.
