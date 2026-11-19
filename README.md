@@ -383,7 +383,7 @@ menta/
 
 ## Autoría y metodología de desarrollo
 
-**Autor:** Adrian Alvarez Hermoza.
+**Autor:** Adrian Alvarez Hermoza. Código publicado bajo la [licencia MIT](LICENSE).
 
 El **diseño de producto** (qué problema resuelve y qué secciones tiene), la
 **arquitectura de integración** de las cuatro APIs, las **reglas de caché**,

@@ -2,9 +2,9 @@
 name = "menta"
 version = "0.7.1"
 description = "Menta: cliente de música ligero"
-authors = ["Menta"]
-license = ""
-repository = ""
+authors = ["Adrian Alvarez Hermoza"]
+license = "MIT"
+repository = "https://github.com/adrianalvarezhermoza-mint/menta-reproductor-musica"
 edition = "2024"
 rust-version = "1.90"
 
