@@ -10,7 +10,7 @@
   repasada con su código (instalada, pendiente del visto bueno), y la isla con
   letras. El silencio inicial de cada archivo se mide y retrasa la letra;
   después sigue Last.fm.
-  La rama y la etiqueta `v0.7.1` están solo en local, sin subir.
+  La rama está en GitHub; la etiqueta `v0.7.1`, solo en local.
 
 Lo que sigue describe la versión web (rama `main`):
 
