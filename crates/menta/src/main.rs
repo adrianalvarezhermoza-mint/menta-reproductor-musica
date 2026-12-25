@@ -13,7 +13,7 @@ use std::{
 
 use app::{App, Message};
 use menta_core::{
-    audius, filters,
+    audius, filters, lyrics,
     session::{Session, Update},
     store::Store,
 };
@@ -31,6 +31,8 @@ Uso: menta [opciones] [GÉNERO]
   menta                abre Menta
   menta vaporwave      la abre buscando ese género y lo reproduce
   menta --lista dub    solo escribe las canciones, sin abrirla
+  menta --letra ARTISTA TÍTULO SEGUNDOS
+                       escribe la letra sincronizada (la usa la isla)
 
 Opciones:
   --sin-sonido   no usa la tarjeta de sonido (para medir)";
@@ -155,8 +157,31 @@ fn start(options: Options) -> Result<(), String> {
     result.map_err(|e| e.to_string())
 }
 
+/// Para la isla de Waybar: sin letra sincronizada, no escribe nada y falla.
+fn print_lyrics(args: &[String]) -> ExitCode {
+    let [artist, title, seconds] = args else {
+        eprintln!("menta: uso: menta --letra ARTISTA TÍTULO SEGUNDOS");
+        return ExitCode::FAILURE;
+    };
+    match lyrics::find(artist, title, seconds.parse().unwrap_or(0.0)) {
+        Ok(Some(found)) if !found.synced.is_empty() => {
+            let _ = writeln!(stdout(), "{}", found.synced);
+            ExitCode::SUCCESS
+        }
+        Ok(_) => ExitCode::from(2),
+        Err(e) => {
+            eprintln!("menta: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    let result = match parse_args(env::args().skip(1)) {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--letra") {
+        return print_lyrics(&args[1..]);
+    }
+    let result = match parse_args(args.into_iter()) {
         Ok(Some(options)) => start(options),
         Ok(None) => {
             println!("{USAGE}");

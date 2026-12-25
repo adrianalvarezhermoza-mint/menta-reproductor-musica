@@ -7,19 +7,30 @@ use std::{
 
 use futures_channel::mpsc;
 use futures_util::StreamExt;
-use gtk::{
-    Align, Orientation, gdk, gdk_pixbuf::Pixbuf, gio, glib, glib::BoxedAnyObject, prelude::*,
-};
+use gtk::{Align, Orientation, gdk, gio, glib, glib::BoxedAnyObject, prelude::*};
 use menta_core::{
     Track, cover,
     player::Event,
-    session::{Changed, LocalState, Session, TABS, Tab, Update},
+    sections::SectionId,
+    session::{Changed, LocalState, Session, Tab, Update},
     store::Store,
 };
 
-use crate::row::{Row, clock, label, show_like, toggle_class};
+use crate::{
+    covers::{self, Covers},
+    home::{Action, Home},
+    icon::{self, Icon},
+    lyrics::Panel,
+    row::{Row, show_like},
+    theme::{self, Style, Theme},
+    ui::{
+        any_hue, ascii, button, clock, column, hour, label, line, margins, scroller, toggle_class,
+    },
+};
 
 const SKULL: &str = include_str!("../../menta/art/calavera.txt");
+const HELLO: &str = include_str!("../assets/hola.txt");
+const LOGO: &[u8] = include_bytes!("../assets/icono.png");
 const GENRES: [&str; 8] = [
     "vaporwave",
     "city pop",
@@ -30,92 +41,127 @@ const GENRES: [&str; 8] = [
     "bossa nova",
     "synthwave",
 ];
-const COVER: i32 = 196;
-const SIDEBAR: i32 = COVER + 26;
 /// Por debajo de este ancho, la barra lateral se queda en iconos.
-const NARROW: i32 = 760;
+const NARROW: i32 = 860;
+/// Por debajo de este alto, el logotipo encoge y se esconde el dibujo.
+const LOW: i32 = 700;
+const NOW_COVER: i32 = 48;
 
-struct Section {
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Home,
+    Search,
+    Library,
+    Cyber,
+}
+
+const NAV: [(Page, &str, &str); 3] = [
+    (Page::Home, "Inicio", icon::HOME),
+    (Page::Search, "Buscar", icon::SEARCH),
+    (Page::Library, "Biblioteca", icon::LIBRARY),
+];
+const SHELVES: [(Tab, &str); 3] = [
+    (Tab::Likes, "Me gusta"),
+    (Tab::Local, "Mi música"),
+    (Tab::Queue, "Cola"),
+];
+
+struct NavItem {
     button: gtk::Button,
     name: gtk::Label,
-    count: gtk::Label,
 }
 
 pub struct View {
     session: RefCell<Session>,
+    covers: Rc<Covers>,
+    style: Style,
+    theme: Cell<Theme>,
+    cover_color: Cell<Option<[u8; 3]>>,
+    page: Cell<Page>,
+    /// Lista abierta en Buscar o Biblioteca.
     tab: Cell<Tab>,
     /// Ids de lo que enseña la lista, para no rehacerla si no ha cambiado.
     shown: RefCell<Vec<String>>,
-    /// Canción de la carátula puesta (o pedida).
+    /// Canción de la carátula del reproductor.
     cover_id: RefCell<String>,
     is_ticking: Cell<bool>,
+    is_narrow: Cell<bool>,
     notice_timer: RefCell<Option<glib::SourceId>>,
     rows: RefCell<Vec<(gtk::ListItem, Row)>>,
 
     pub window: gtk::ApplicationWindow,
+    sheet: gtk::Box,
+    // Barra lateral
     sidebar: gtk::Box,
-    menu: gtk::Box,
-    logo: gtk::Label,
-    art: gtk::Stack,
-    cover: gtk::Picture,
-    sections: Vec<Section>,
+    logo: gtk::Box,
+    logo_icon: gtk::Image,
+    hello: gtk::Label,
+    nav: Vec<NavItem>,
+    likes_count: gtk::Label,
+    tastes_box: gtk::Box,
+    tastes: gtk::Label,
+    themes: gtk::Popover,
+    theme_options: Vec<(&'static str, gtk::Button)>,
+    personalize: gtk::MenuButton,
+    personalize_text: gtk::Label,
+    swatch: gtk::Box,
+    // Contenido
+    pages: gtk::Stack,
+    home: Home,
     title: gtk::Label,
     detail: gtk::Label,
     entry: gtk::Entry,
+    shelves: gtk::Box,
     body: gtk::Stack,
     skull: gtk::Label,
     message: gtk::Label,
     genres: gtk::FlowBox,
     items: gio::ListStore,
     list: gtk::ListView,
+    lyrics: Rc<Panel>,
+    // Reproductor
+    now_cover: gtk::Overlay,
+    now_picture: gtk::Picture,
     song: gtk::Label,
     artist: gtk::Label,
     like: gtk::Button,
+    heart: Icon,
     controls: gtk::Box,
-    play: gtk::Button,
+    play: Icon,
     now: gtk::Label,
     progress: gtk::Scale,
     end: gtk::Label,
+    shuffle: gtk::Button,
+    lyrics_button: gtk::Button,
     volume: gtk::Scale,
     volume_box: gtk::Box,
     notice: gtk::Label,
     notice_box: gtk::Revealer,
 }
 
-fn column(spacing: i32) -> gtk::Box {
-    gtk::Box::new(Orientation::Vertical, spacing)
+/// Para las señales: hace algo con la ventana, si sigue abierta.
+type Later = Rc<RefCell<std::rc::Weak<View>>>;
+
+fn later(slot: &Later, run: impl Fn(&Rc<View>) + 'static) -> impl Fn() + 'static {
+    let slot = slot.clone();
+    move || {
+        let view = slot.borrow().upgrade();
+        if let Some(view) = view {
+            run(&view);
+        }
+    }
 }
 
-fn line(spacing: i32) -> gtk::Box {
-    gtk::Box::new(Orientation::Horizontal, spacing)
+fn on_click(button: &gtk::Button, slot: &Later, run: impl Fn(&Rc<View>) + 'static) {
+    let run = later(slot, run);
+    button.connect_clicked(move |_| run());
 }
 
-fn margins(widget: &impl IsA<gtk::Widget>, size: i32) {
-    widget.set_margin_top(size);
-    widget.set_margin_bottom(size);
-    widget.set_margin_start(size);
-    widget.set_margin_end(size);
-}
-
-fn icon_button(icon: &str, hint: &str) -> gtk::Button {
-    gtk::Button::builder()
-        .icon_name(icon)
-        .tooltip_text(hint)
-        .valign(Align::Center)
-        .focusable(false)
-        .build()
-}
-
-fn skull(classes: &[&str]) -> gtk::Label {
-    // Todas las líneas del mismo largo, para poder centrarlo.
-    let width = SKULL.lines().map(|l| l.chars().count()).max().unwrap_or(0);
-    let art: Vec<String> = SKULL.lines().map(|l| format!("{l:<width$}")).collect();
-    gtk::Label::builder()
-        .label(art.join("\n"))
-        .css_classes(classes)
-        .halign(Align::Center)
-        .valign(Align::Center)
-        .build()
+fn slider(max: f64) -> gtk::Scale {
+    let scale = gtk::Scale::with_range(Orientation::Horizontal, 0.0, max, max / 100.0);
+    scale.set_focusable(false);
+    scale.set_valign(Align::Center);
+    scale
 }
 
 impl View {
@@ -124,9 +170,21 @@ impl View {
         let session = Session::new(store, silent, move |update| {
             let _ = tx.unbounded_send(update);
         });
-        let view = Rc::new(View::build(app, session));
+        let slot = Later::default();
+        let view = Rc::new(View::build(app, session, &slot));
+        slot.replace(Rc::downgrade(&view));
         view.connect();
-        view.sync();
+        view.style.apply(view.theme.get(), None);
+        if view
+            .session
+            .borrow()
+            .setting("letras")
+            .is_some_and(|v| v == "si")
+        {
+            view.lyrics.root.set_visible(true);
+        }
+        view.act(|s| s.load_home(hour(), false));
+        gio::spawn_blocking(cover::clean_cache);
 
         let weak = Rc::downgrade(&view);
         glib::spawn_future_local(async move {
@@ -148,126 +206,191 @@ impl View {
         view
     }
 
-    fn build(app: &gtk::Application, session: Session) -> View {
-        // --- barra lateral
-        let logo = gtk::Label::builder()
-            .label("hierbabuena")
-            .css_classes(["logo"])
-            .build();
-        let cover = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Cover)
-            .can_shrink(true)
-            .build();
-        let art = gtk::Stack::builder()
-            .css_classes(["caratula"])
-            .overflow(gtk::Overflow::Hidden)
-            .width_request(COVER)
-            .height_request(COVER)
-            .halign(Align::Center)
-            .build();
-        art.add_named(&skull(&["calavera"]), Some("dibujo"));
-        art.add_named(&cover, Some("caratula"));
+    fn build(app: &gtk::Application, session: Session, slot: &Later) -> View {
+        let style = Style::install();
+        let theme = session
+            .setting("tema")
+            .and_then(|t| Theme::parse(&t))
+            .unwrap_or(theme::DEFAULT);
 
-        let menu = column(3);
-        let icons = [
-            "system-search-symbolic",
-            "view-list-symbolic",
-            "starred-symbolic",
-            "folder-music-symbolic",
-        ];
-        let sections: Vec<Section> = TABS
+        // --- barra lateral
+        let logo_icon = gtk::Image::from_paintable(
+            gdk::Texture::from_bytes(&glib::Bytes::from_static(LOGO))
+                .ok()
+                .as_ref(),
+        );
+        logo_icon.add_css_class("icono-app");
+        logo_icon.set_overflow(gtk::Overflow::Hidden);
+        logo_icon.set_halign(Align::Center);
+        let hello = ascii(HELLO, &["arte"]);
+        let logo = column(7);
+        logo.append(&logo_icon);
+        logo.append(
+            &gtk::Label::builder()
+                .label("Menta")
+                .css_classes(["logo"])
+                .build(),
+        );
+        logo.append(&hello);
+
+        let menu = column(4);
+        let likes_count = label("", &["tenue"]);
+        let nav = NAV
             .iter()
-            .zip(icons)
             .enumerate()
-            .map(|(i, ((_, name), icon))| {
-                let content = line(11);
-                content.append(&gtk::Image::from_icon_name(icon));
+            .map(|(i, &(page, name, path))| {
+                let content = line(12);
+                content.append(&Icon::new(path, 20));
                 let name = gtk::Label::builder()
-                    .label(*name)
+                    .label(name)
                     .xalign(0.0)
                     .hexpand(true)
                     .build();
-                let count = label(&["cuenta"]);
                 content.append(&name);
-                content.append(&count);
+                if page == Page::Library {
+                    content.append(&likes_count);
+                }
                 let button = gtk::Button::builder()
                     .child(&content)
-                    .css_classes(["seccion"])
-                    .tooltip_text(format!("{} (tecla {})", TABS[i].1, i + 1))
+                    .css_classes(["nav"])
+                    .tooltip_text(format!("{} (tecla {})", NAV[i].1, i + 1))
                     .focusable(false)
                     .build();
+                on_click(&button, slot, move |v| v.go(page));
                 menu.append(&button);
-                Section {
-                    button,
-                    name,
-                    count,
-                }
+                NavItem { button, name }
             })
             .collect();
 
-        let sidebar = column(14);
-        sidebar.add_css_class("isla");
-        // Sin esto hereda las ganas de crecer de sus botones.
-        sidebar.set_hexpand(false);
-        sidebar.set_width_request(SIDEBAR);
-        for widget in [
-            logo.upcast_ref::<gtk::Widget>(),
-            art.upcast_ref(),
-            menu.upcast_ref(),
-        ] {
-            widget.set_margin_start(12);
-            widget.set_margin_end(12);
-            sidebar.append(widget);
-        }
-        logo.set_margin_top(14);
-        menu.set_margin_bottom(12);
+        let tastes = gtk::Label::builder()
+            .css_classes(["tenue"])
+            .xalign(0.0)
+            .wrap(true)
+            .lines(2)
+            .max_width_chars(1)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        let tastes_box = column(4);
+        tastes_box.add_css_class("gustos");
+        tastes_box.append(&label("Tus gustos", &["fuerte"]));
+        tastes_box.append(&tastes);
 
-        // --- contenido
-        let (title, detail) = (label(&["titulo"]), label(&["detalle"]));
+        let options = column(2);
+        let mut theme_options = Vec::new();
+        for (name, text) in [
+            ("menta", "Claro Menta"),
+            ("oscuro", "Oscuro Premium"),
+            ("neon", "Neón Medio"),
+            ("sorpresa", "Sorpresa (otro color)"),
+            ("sistema", "Como el escritorio"),
+        ] {
+            let option = gtk::Button::builder()
+                .child(&label(text, &[]))
+                .css_classes(["opcion"])
+                .focusable(false)
+                .build();
+            on_click(&option, slot, move |v| v.choose_theme(name));
+            options.append(&option);
+            theme_options.push((name, option));
+        }
+        let themes = gtk::Popover::builder()
+            .child(&options)
+            .position(gtk::PositionType::Top)
+            .build();
+        let personalize_text = label("Personalizar", &[]);
+        let content = line(12);
+        content.append(&Icon::new(icon::PALETTE, 20));
+        content.append(&personalize_text);
+        personalize_text.set_hexpand(true);
+        let swatch = gtk::Box::builder()
+            .css_classes(["muestra"])
+            .valign(Align::Center)
+            .build();
+        content.append(&swatch);
+        let personalize = gtk::MenuButton::builder()
+            .child(&content)
+            .popover(&themes)
+            .focusable(false)
+            .tooltip_text("Colores de la ventana")
+            .build();
+
+        let foot = column(8);
+        foot.set_valign(Align::End);
+        foot.set_vexpand(true);
+        foot.append(&tastes_box);
+        foot.append(&personalize);
+        let sidebar = column(18);
+        margins(&sidebar, 15);
+        sidebar.append(&logo);
+        sidebar.append(&menu);
+        sidebar.append(&foot);
+        let sidebar_card = column(0);
+        sidebar_card.add_css_class("cristal");
+        // Sin esto hereda las ganas de crecer de sus botones.
+        sidebar_card.set_hexpand(false);
+        sidebar_card.append(&sidebar);
+
+        // --- portada
+        let run = slot.clone();
+        let home = Home::new(Rc::new(move |action| {
+            let view = run.borrow().upgrade();
+            if let Some(view) = view {
+                view.home_action(action);
+            }
+        }));
+
+        // --- Buscar y Biblioteca
+        let (title, detail) = (label("", &["titulo"]), label("", &["tenue"]));
         let names = column(1);
         names.set_hexpand(true);
         names.append(&title);
         names.append(&detail);
         let entry = gtk::Entry::builder()
-            .width_chars(18)
+            .width_chars(12)
+            .max_width_chars(24)
             .valign(Align::Center)
             .build();
-        let chaos = gtk::Button::builder()
-            .label("Caos")
-            .tooltip_text("Un género al azar, y suena al instante (tecla c)")
-            .css_classes(["caos"])
-            .valign(Align::Center)
-            .focusable(false)
-            .action_name("win.caos")
-            .build();
+        let random = button(
+            &Icon::new(icon::SHUFFLE, 15),
+            "Aleatoria",
+            &["pildora", "fuerte"],
+            "Reproducir esta lista en aleatorio",
+        );
+        on_click(&random, slot, View::play_list_shuffled);
         let header = line(9);
-        margins(&header, 14);
-        header.set_margin_bottom(8);
+        margins(&header, 22);
+        header.set_margin_bottom(10);
         header.append(&names);
         header.append(&entry);
-        header.append(&chaos);
+        header.append(&random);
+
+        let shelves = line(6);
+        shelves.set_margin_start(22);
+        shelves.set_margin_bottom(10);
+        for (tab, name) in SHELVES {
+            let shelf = gtk::Button::builder()
+                .label(name)
+                .css_classes(["pildora"])
+                .focusable(false)
+                .build();
+            on_click(&shelf, slot, move |v| v.open(tab));
+            shelves.append(&shelf);
+        }
 
         let items = gio::ListStore::new::<BoxedAnyObject>();
         let selection = gtk::SingleSelection::new(Some(items.clone()));
         let list = gtk::ListView::builder().model(&selection).build();
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            // La flotante se anima con cada segundo del reloj: mucha CPU para nada.
-            .overlay_scrolling(false)
-            .child(&list)
-            .build();
-        for (set, size) in [
-            (gtk::Widget::set_margin_start as fn(&gtk::Widget, i32), 8),
-            (gtk::Widget::set_margin_end, 8),
-            (gtk::Widget::set_margin_bottom, 8),
-        ] {
-            set(scroll.upcast_ref(), size);
-        }
+        let list_scroll = scroller(&list);
+        list_scroll.set_margin_start(14);
+        list_scroll.set_margin_end(8);
+        list_scroll.set_margin_bottom(8);
 
-        let big_skull = skull(&["calavera", "grande"]);
+        let skull = ascii(SKULL, &["calavera"]);
         let message = gtk::Label::builder()
             .wrap(true)
             .justify(gtk::Justification::Center)
+            .css_classes(["suave"])
             .build();
         let genres = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -279,110 +402,158 @@ impl View {
         for genre in GENRES {
             let chip = gtk::Button::builder()
                 .label(genre)
-                .css_classes(["genero"])
+                .css_classes(["pildora"])
                 .build();
+            on_click(&chip, slot, move |v| v.search(genre, false));
             genres.append(&chip);
         }
         let empty = column(18);
         empty.set_valign(Align::Center);
         margins(&empty, 14);
-        empty.append(&big_skull);
+        empty.append(&skull);
         empty.append(&message);
         empty.append(&genres);
-
-        // Con scroll propio: si la ventana es baja, no la obliga a crecer.
-        let empty_scroll = gtk::ScrolledWindow::builder().child(&empty).build();
         let body = gtk::Stack::builder().vexpand(true).build();
-        body.add_named(&empty_scroll, Some("vacio"));
-        body.add_named(&scroll, Some("lista"));
+        // Con scroll propio: si la ventana es baja, no la obliga a crecer.
+        body.add_named(&scroller(&empty), Some("vacio"));
+        body.add_named(&list_scroll, Some("lista"));
+        let lists = column(0);
+        lists.append(&header);
+        lists.append(&shelves);
+        lists.append(&body);
 
-        let content = column(0);
-        content.add_css_class("isla");
-        content.set_hexpand(true);
-        content.append(&header);
-        content.append(&body);
+        let pages = gtk::Stack::builder()
+            .hexpand(true)
+            .hhomogeneous(false)
+            .build();
+        for (child, name) in [
+            (home.root.upcast_ref::<gtk::Widget>(), "inicio"),
+            (lists.upcast_ref(), "listas"),
+        ] {
+            let glass = column(0);
+            glass.add_css_class("cristal");
+            glass.append(child);
+            pages.add_named(&glass, Some(name));
+        }
+        pages.add_named(&home.cyber, Some("cyber"));
+
+        let seek = slot.clone();
+        let lyrics = Rc::new(Panel::new(move |time| {
+            let view = seek.borrow().upgrade();
+            if let Some(view) = view {
+                view.act(|s| s.seek((time - s.position).round() as i32));
+            }
+        }));
+        lyrics.root.set_visible(false);
+        on_click(&lyrics.close, slot, View::toggle_lyrics);
 
         // --- reproductor
-        let (song, artist) = (label(&["cancion"]), label(&["detalle"]));
-        let playing = column(2);
-        playing.set_valign(Align::Center);
-        playing.set_width_request(150);
-        playing.append(&song);
-        playing.append(&artist);
-        song.set_max_width_chars(24);
-        artist.set_max_width_chars(24);
-        let like = gtk::Button::builder()
-            .css_classes(["corazon"])
-            .valign(Align::Center)
-            .focusable(false)
-            .action_name("win.me-gusta")
-            .build();
+        let (now_cover, now_picture) = covers::placeholder(NOW_COVER);
+        now_cover.set_visible(false);
+        let (song, artist) = (label("", &["fuerte"]), label("", &["tenue"]));
+        let names = column(1);
+        names.set_valign(Align::Center);
+        names.append(&song);
+        names.append(&artist);
+        let heart = Icon::new(icon::HEART, 18);
+        let like = button(&heart, "", &["corazon"], "");
+        on_click(&like, slot, View::like_playing);
+        let left = line(12);
+        left.append(&now_cover);
+        left.append(&names);
+        left.append(&like);
 
-        let controls = line(5);
-        let previous = icon_button("media-skip-backward-symbolic", "Anterior (p)");
-        let play = icon_button("media-playback-start-symbolic", "Pausa (espacio)");
-        let next = icon_button("media-skip-forward-symbolic", "Siguiente (n)");
-        play.add_css_class("tocar");
-        for (button, action) in [
-            (&previous, "win.anterior"),
-            (&play, "win.pausa"),
-            (&next, "win.siguiente"),
-        ] {
-            button.set_action_name(Some(action));
-            controls.append(button);
+        let previous = button(
+            &Icon::filled(icon::PREVIOUS, 18),
+            "",
+            &["control"],
+            "Anterior (p)",
+        );
+        on_click(&previous, slot, |v| v.act(Session::previous));
+        let play = Icon::filled(icon::PLAY, 18);
+        let play_button = button(&play, "", &["tocar"], "Pausa (espacio)");
+        on_click(&play_button, slot, |v| v.act(Session::toggle_pause));
+        let next = button(
+            &Icon::filled(icon::NEXT, 18),
+            "",
+            &["control"],
+            "Siguiente (n)",
+        );
+        on_click(&next, slot, |v| v.act(Session::next));
+        let controls = line(14);
+        controls.set_halign(Align::Center);
+        for control in [&previous, &play_button, &next] {
+            controls.append(control);
         }
-
-        let slider = |max: f64| {
-            let scale = gtk::Scale::with_range(Orientation::Horizontal, 0.0, max, max / 100.0);
-            scale.set_focusable(false);
-            scale.set_valign(Align::Center);
-            scale
-        };
-        let progress = slider(1.0);
-        progress.set_hexpand(true);
-        progress.set_width_request(80);
         let time = |align| {
             gtk::Label::builder()
                 .xalign(align)
                 .width_chars(5)
-                .css_classes(["detalle"])
+                .css_classes(["tiempo"])
                 .build()
         };
         let (now, end) = (time(1.0), time(0.0));
+        let progress = slider(1.0);
+        progress.set_hexpand(true);
+        progress.set_width_request(120);
+        let bar = line(6);
+        bar.append(&now);
+        bar.append(&progress);
+        bar.append(&end);
+        let middle = column(2);
+        middle.set_hexpand(true);
+        middle.set_valign(Align::Center);
+        middle.append(&controls);
+        middle.append(&bar);
+
+        let shuffle = button(
+            &Icon::new(icon::SHUFFLE, 18),
+            "",
+            &["control"],
+            "Aleatorio (r)",
+        );
+        on_click(&shuffle, slot, View::shuffle);
+        let lyrics_button = button(&Icon::new(icon::LYRICS, 18), "", &["control"], "Letras (l)");
+        on_click(&lyrics_button, slot, View::toggle_lyrics);
         let volume = slider(100.0);
         volume.set_width_request(90);
-        volume.set_value(100.0);
         volume.set_tooltip_text(Some("Volumen (+ y -)"));
         let volume_box = line(6);
-        volume_box.append(&gtk::Image::from_icon_name("audio-volume-high-symbolic"));
+        let speaker = Icon::new(icon::VOLUME, 18);
+        speaker.add_css_class("suave");
+        volume_box.append(&speaker);
         volume_box.append(&volume);
+        let right = line(6);
+        right.set_halign(Align::End);
+        right.append(&shuffle);
+        right.append(&lyrics_button);
+        right.append(&volume_box);
 
-        let bar = line(12);
-        margins(&bar, 11);
-        for widget in [
-            playing.upcast_ref::<gtk::Widget>(),
-            like.upcast_ref(),
-            controls.upcast_ref(),
-            now.upcast_ref(),
-            progress.upcast_ref(),
-            end.upcast_ref(),
-            volume_box.upcast_ref(),
-        ] {
-            bar.append(widget);
-        }
-        let player = column(0);
-        player.add_css_class("isla");
-        player.append(&bar);
+        song.set_max_width_chars(24);
+        artist.set_max_width_chars(24);
+        let player = gtk::CenterBox::new();
+        player.set_start_widget(Some(&left));
+        player.set_center_widget(Some(&middle));
+        player.set_end_widget(Some(&right));
+        margins(&player, 12);
+        player.set_margin_start(16);
+        player.set_margin_end(16);
+        let player_card = column(0);
+        player_card.add_css_class("cristal");
+        player_card.append(&player);
 
         // --- todo junto
-        let top = line(9);
+        let top = line(8);
         top.set_vexpand(true);
-        top.append(&sidebar);
-        top.append(&content);
-        let root = column(9);
-        margins(&root, 9);
-        root.append(&top);
-        root.append(&player);
+        top.append(&sidebar_card);
+        top.append(&pages);
+        top.append(&lyrics.root);
+        let content = column(8);
+        margins(&content, 8);
+        content.append(&top);
+        content.append(&player_card);
+        let sheet = column(0);
+        sheet.add_css_class("lamina");
 
         let notice = gtk::Label::builder()
             .css_classes(["aviso"])
@@ -393,53 +564,80 @@ impl View {
             .transition_type(gtk::RevealerTransitionType::Crossfade)
             .halign(Align::Center)
             .valign(Align::End)
-            .margin_bottom(86)
+            .margin_bottom(108)
             .can_target(false)
             .build();
-        let overlay = gtk::Overlay::builder().child(&root).build();
+        let overlay = gtk::Overlay::builder().child(&sheet).build();
+        // El fondo va aparte: si contuviera el reloj, cada segundo se repintaría
+        // la ventana entera (de un 1 % de CPU a más de un 20 %).
+        overlay.add_overlay(&content);
+        overlay.set_measure_overlay(&content, true);
         overlay.add_overlay(&notice_box);
 
         let window = gtk::ApplicationWindow::builder()
             .application(app)
             .title("Hierbabuena")
-            .default_width(1040)
-            .default_height(660)
+            .default_width(1180)
+            .default_height(720)
             .decorated(false)
             .child(&overlay)
             .build();
 
         View {
             session: RefCell::new(session),
+            covers: Rc::default(),
+            style,
+            theme: Cell::new(theme),
+            cover_color: Cell::new(None),
+            page: Cell::new(Page::Home),
             tab: Cell::new(Tab::Discover),
             shown: RefCell::default(),
             cover_id: RefCell::default(),
             is_ticking: Cell::new(false),
+            is_narrow: Cell::new(false),
             notice_timer: RefCell::default(),
             rows: RefCell::default(),
             window,
-            sidebar,
-            menu,
+            sheet,
+            sidebar: sidebar_card,
             logo,
-            art,
-            cover,
-            sections,
+            logo_icon,
+            hello,
+            nav,
+            likes_count,
+            tastes_box,
+            tastes,
+            themes,
+            theme_options,
+            personalize,
+            personalize_text,
+            swatch,
+            pages,
+            home,
             title,
             detail,
             entry,
+            shelves,
             body,
-            skull: big_skull,
+            skull,
             message,
             genres,
             items,
             list,
+            lyrics,
+            now_cover,
+            now_picture,
             song,
             artist,
             like,
+            heart,
             controls,
             play,
             now,
             progress,
             end,
+            shuffle,
+            lyrics_button,
             volume,
             volume_box,
             notice,
@@ -455,17 +653,28 @@ impl View {
         self.sync();
     }
 
-    pub fn search(self: &Rc<Self>, genre: &str, autoplay: bool) {
-        self.open(Tab::Discover);
-        self.act(|s| s.search(genre, autoplay));
-    }
-
-    fn chaos(self: &Rc<Self>) {
-        self.open(Tab::Discover);
-        self.act(Session::chaos);
+    fn go(self: &Rc<Self>, page: Page) {
+        match page {
+            Page::Search => self.open(Tab::Discover),
+            Page::Library if self.tab.get() == Tab::Discover => self.open(Tab::Likes),
+            Page::Library => self.open(self.tab.get()),
+            Page::Home | Page::Cyber => {
+                self.page.set(page);
+                self.act(|s| {
+                    if page == Page::Cyber {
+                        s.load_section(SectionId::Cyber, hour(), false);
+                    }
+                });
+            }
+        }
     }
 
     fn open(self: &Rc<Self>, tab: Tab) {
+        self.page.set(if tab == Tab::Discover {
+            Page::Search
+        } else {
+            Page::Library
+        });
         self.tab.set(tab);
         self.session.borrow_mut().local_filter.clear();
         // Avisa de que ha cambiado: que no haya nada prestado.
@@ -482,6 +691,53 @@ impl View {
         }
     }
 
+    pub fn search(self: &Rc<Self>, genre: &str, autoplay: bool) {
+        self.open(Tab::Discover);
+        self.act(|s| s.search(genre, autoplay));
+    }
+
+    fn chaos(self: &Rc<Self>) {
+        self.open(Tab::Discover);
+        self.act(Session::chaos);
+    }
+
+    fn home_action(self: &Rc<Self>, action: Action) {
+        match action {
+            Action::Play(id, i) => {
+                // Pulsar la que ya suena la pausa o la sigue.
+                let is_current = {
+                    let s = self.session.borrow();
+                    let pressed = s.sections[id as usize].tracks.get(i).map(|t| &t.id);
+                    pressed.is_some() && pressed == s.playing().map(|t| &t.id)
+                };
+                self.act(|s| {
+                    if is_current {
+                        s.toggle_pause()
+                    } else {
+                        s.play_section(id, i)
+                    }
+                });
+            }
+            Action::Shuffle(id) => {
+                self.act(|s| s.play_shuffled(s.sections[id as usize].tracks.clone()))
+            }
+            Action::More(id) => {
+                let tag = self.session.borrow().sections[id as usize]
+                    .tags
+                    .first()
+                    .cloned();
+                if let Some(tag) = tag {
+                    self.search(&tag, false);
+                }
+            }
+            Action::Tune(i) => self.act(|s| s.tune(i)),
+            Action::Chaos => self.chaos(),
+            Action::Refresh => self.act(|s| s.load_home(hour(), true)),
+            Action::OpenCyber => self.go(Page::Cyber),
+            Action::CloseCyber => self.go(Page::Home),
+        }
+    }
+
     fn like_playing(self: &Rc<Self>) {
         let playing = self.session.borrow().playing().cloned();
         if let Some(track) = playing {
@@ -489,50 +745,68 @@ impl View {
         }
     }
 
-    /// Para `connect_*`: la ventana no se retiene a sí misma.
-    fn handler(self: &Rc<Self>, run: impl Fn(&Rc<View>) + 'static) -> impl Fn() + 'static {
-        let weak = Rc::downgrade(self);
-        move || {
-            if let Some(view) = weak.upgrade() {
-                run(&view);
-            }
+    fn visible_tracks(&self) -> Vec<Track> {
+        if matches!(self.page.get(), Page::Home | Page::Cyber) {
+            return Vec::new();
+        }
+        self.session
+            .borrow()
+            .tracks(self.tab.get())
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    fn play_list_shuffled(self: &Rc<Self>) {
+        let tracks = self.visible_tracks();
+        self.act(|s| s.play_shuffled(tracks));
+    }
+
+    /// Si no suena nada, empieza la lista abierta en orden aleatorio.
+    fn shuffle(self: &Rc<Self>) {
+        let tracks = self.visible_tracks();
+        if self.session.borrow().current.is_none() && !tracks.is_empty() {
+            self.act(|s| s.play_shuffled(tracks));
+        } else {
+            self.act(Session::toggle_shuffle);
         }
     }
 
-    fn connect(self: &Rc<Self>) {
-        for (name, run) in [
-            ("caos", View::chaos as fn(&Rc<View>)),
-            ("me-gusta", View::like_playing),
-            ("anterior", |v| v.act(Session::previous)),
-            ("siguiente", |v| v.act(Session::next)),
-            ("pausa", |v| v.act(Session::toggle_pause)),
-        ] {
-            let action = gio::SimpleAction::new(name, None);
-            let handler = self.handler(run);
-            action.connect_activate(move |_, _| handler());
-            self.window.add_action(&action);
-        }
-        for (section, (tab, _)) in self.sections.iter().zip(TABS) {
-            let handler = self.handler(move |v| v.open(tab));
-            section.button.connect_clicked(move |_| handler());
-        }
-        for (i, genre) in GENRES.into_iter().enumerate() {
-            let chip = self.genres.child_at_index(i as i32).and_then(|c| c.child());
-            if let Some(chip) = chip.and_downcast::<gtk::Button>() {
-                let handler = self.handler(move |v| v.search(genre, false));
-                chip.connect_clicked(move |_| handler());
-            }
-        }
+    fn toggle_lyrics(self: &Rc<Self>) {
+        let is_open = !self.lyrics.root.is_visible();
+        self.lyrics.root.set_visible(is_open);
+        self.make_room();
+        self.act(|s| s.set_setting("letras", if is_open { "si" } else { "no" }));
+    }
 
-        let handler = self.handler(|v| {
+    fn choose_theme(self: &Rc<Self>, name: &str) {
+        let theme = match Theme::parse(name) {
+            Some(theme) => theme,
+            None => Theme::Surprise(any_hue(), self.theme.get().base()),
+        };
+        self.theme.set(theme);
+        self.style.apply(theme, self.cover_color.get());
+        if name != "sorpresa" {
+            self.themes.popdown();
+        }
+        self.act(|s| s.set_setting("tema", &theme.name()));
+    }
+
+    // --- señales ------------------------------------------------------------
+
+    fn connect(self: &Rc<Self>) {
+        let slot = Later::default();
+        slot.replace(Rc::downgrade(self));
+
+        let handler = later(&slot, |v| {
             let text = v.entry.text();
-            if v.tab.get() != Tab::Local && !text.trim().is_empty() {
+            if v.tab.get() == Tab::Discover && !text.trim().is_empty() {
                 v.search(text.trim(), false);
             }
             v.list.grab_focus();
         });
         self.entry.connect_activate(move |_| handler());
-        let handler = self.handler(|v| {
+        let handler = later(&slot, |v| {
             if v.tab.get() == Tab::Local {
                 let text = v.entry.text();
                 v.act(|s| s.local_filter = text.into());
@@ -563,9 +837,9 @@ impl View {
         self.window.connect_realize(move |window| {
             let weak = weak.clone();
             if let Some(surface) = window.surface() {
-                surface.connect_layout(move |_, width, _| {
+                surface.connect_layout(move |_, width, height| {
                     if let Some(view) = weak.upgrade() {
-                        view.set_narrow(width < NARROW);
+                        view.fit(width, height);
                     }
                 });
             }
@@ -623,7 +897,7 @@ impl View {
             if let (Some((_, row)), Some(track)) =
                 (rows.iter().find(|(i, _)| i == item), track_of(item))
             {
-                row.show(&track, view.tab.get() == Tab::Queue);
+                row.show(&track, view.tab.get() == Tab::Queue, &view.covers);
                 view.mark(&view.session.borrow(), item, row, &track);
             }
         });
@@ -678,13 +952,16 @@ impl View {
         }
         match key {
             gdk::Key::slash | gdk::Key::KP_Divide => {
-                if matches!(self.tab.get(), Tab::Queue | Tab::Likes) {
+                if self.page.get() != Page::Library || self.tab.get() != Tab::Local {
                     self.open(Tab::Discover);
                 }
                 self.entry.grab_focus();
             }
+            gdk::Key::Escape if self.page.get() == Page::Cyber => self.go(Page::Home),
             gdk::Key::c => self.chaos(),
+            gdk::Key::l => self.toggle_lyrics(),
             gdk::Key::m => self.like_playing(),
+            gdk::Key::r => self.shuffle(),
             gdk::Key::n => self.act(Session::next),
             gdk::Key::p => self.act(Session::previous),
             gdk::Key::space => self.act(Session::toggle_pause),
@@ -692,30 +969,56 @@ impl View {
             gdk::Key::Right => self.act(|s| s.seek(10)),
             gdk::Key::plus | gdk::Key::KP_Add => self.act(|s| s.set_volume(s.volume + 5.0)),
             gdk::Key::minus | gdk::Key::KP_Subtract => self.act(|s| s.set_volume(s.volume - 5.0)),
-            _ => match key.to_unicode() {
-                Some(n @ '1'..='4') => self.open(TABS[n as usize - '1' as usize].0),
-                _ => return false,
-            },
+            gdk::Key::_1 => self.go(Page::Home),
+            gdk::Key::_2 => self.go(Page::Search),
+            gdk::Key::_3 => self.open(Tab::Likes),
+            gdk::Key::_4 => self.open(Tab::Local),
+            gdk::Key::_5 => self.open(Tab::Queue),
+            _ => return false,
         }
         true
     }
 
-    fn set_narrow(&self, is_narrow: bool) {
-        if self.logo.is_visible() != is_narrow {
+    /// Se acomoda al hueco que le dé Sway.
+    fn fit(&self, width: i32, height: i32) {
+        let logo = if height < LOW { 64 } else { 112 };
+        self.logo_icon.set_pixel_size(logo);
+        self.hello.set_visible(height >= LOW);
+        self.tastes_box
+            .set_visible(height >= 560 && !self.is_narrow.get());
+
+        let is_narrow = width < NARROW;
+        if self.is_narrow.replace(is_narrow) == is_narrow && self.sidebar.width_request() != -1 {
             return;
         }
         self.logo.set_visible(!is_narrow);
-        self.art
-            .set_visible(!is_narrow && !self.cover_id.borrow().is_empty());
-        for section in &self.sections {
-            section.name.set_visible(!is_narrow);
-            section.count.set_visible(!is_narrow);
+        for item in &self.nav {
+            item.name.set_visible(!is_narrow);
+            if let Some(content) = item.button.child() {
+                content.set_halign(if is_narrow {
+                    Align::Center
+                } else {
+                    Align::Fill
+                });
+            }
         }
+        self.likes_count.set_visible(!is_narrow);
+        self.personalize_text.set_visible(!is_narrow);
+        self.swatch.set_visible(!is_narrow);
+        self.tastes_box.set_visible(!is_narrow);
         self.volume_box.set_visible(!is_narrow);
-        // El hueco que deja el nombre al esconderse.
-        self.menu.set_margin_top(if is_narrow { 12 } else { 0 });
         self.sidebar
-            .set_width_request(if is_narrow { -1 } else { SIDEBAR });
+            .set_width_request(if is_narrow { 0 } else { 240 });
+        self.home.set_narrow(is_narrow);
+        self.make_room();
+        self.personalize.queue_resize();
+    }
+
+    /// En estrecho no caben las letras y la lista a la vez.
+    fn make_room(&self) {
+        let is_open = self.lyrics.root.is_visible();
+        self.pages.set_visible(!(is_open && self.is_narrow.get()));
+        self.lyrics.root.set_hexpand(self.is_narrow.get());
     }
 
     // --- dibujar ------------------------------------------------------------
@@ -725,11 +1028,29 @@ impl View {
         if !notice.is_empty() {
             self.show_notice(&notice);
         }
+        if self.lyrics.root.is_visible() {
+            self.session.borrow_mut().load_lyrics();
+        }
         let session = self.session.borrow();
-        self.sync_header(&session);
-        self.sync_list(&session);
+        let page = self.page.get();
+        self.pages.set_visible_child_name(match page {
+            Page::Home => "inicio",
+            Page::Cyber => "cyber",
+            Page::Search | Page::Library => "listas",
+        });
+        self.sync_sidebar(&session);
+        if matches!(page, Page::Home | Page::Cyber) {
+            self.home.sync(&session, &self.covers);
+        } else {
+            self.sync_header(&session);
+            self.sync_list(&session);
+        }
         self.sync_player(&session);
         self.sync_cover(&session);
+        if self.lyrics.root.is_visible() {
+            self.lyrics.sync(&session);
+        }
+        self.sync_clock(&session);
         if session.is_playing() && !self.is_ticking.replace(true) {
             self.start_clock();
         }
@@ -768,20 +1089,41 @@ impl View {
         }
     }
 
+    fn sync_sidebar(&self, s: &Session) {
+        let page = if self.page.get() == Page::Cyber {
+            Page::Home
+        } else {
+            self.page.get()
+        };
+        for (item, (this, ..)) in self.nav.iter().zip(NAV) {
+            toggle_class(&item.button, "abierta", this == page);
+        }
+        let likes = s.likes.len();
+        self.likes_count.set_text(&if likes > 0 {
+            likes.to_string()
+        } else {
+            String::new()
+        });
+        let tastes = s.tastes();
+        self.tastes.set_text(&if tastes.is_empty() {
+            "Marca canciones con ♥ y aprenderé qué géneros te van.".into()
+        } else {
+            tastes.join(" · ")
+        });
+        let theme = self.theme.get().name();
+        for (name, option) in &self.theme_options {
+            toggle_class(option, "puesta", theme.starts_with(name));
+        }
+    }
+
     fn sync_header(&self, s: &Session) {
         let tab = self.tab.get();
-        for (section, (this, _)) in self.sections.iter().zip(TABS) {
-            toggle_class(&section.button, "abierta", this == tab);
-            let count = match this {
-                Tab::Queue => s.queue.len(),
-                Tab::Likes => s.likes.len(),
-                _ => 0,
-            };
-            section.count.set_text(&if count > 0 {
-                count.to_string()
-            } else {
-                String::new()
-            });
+        self.shelves.set_visible(tab != Tab::Discover);
+        let mut shelf = self.shelves.first_child();
+        for (this, _) in SHELVES {
+            let Some(button) = shelf else { break };
+            toggle_class(&button, "puesta", this == tab);
+            shelf = button.next_sibling();
         }
         let total = s.tracks(tab).len();
         let songs = if total == 1 {
@@ -791,16 +1133,16 @@ impl View {
         };
         let (title, detail) = match tab {
             Tab::Discover if s.genre.is_empty() => {
-                ("Descubrir", "Música que casi nadie ha oído".into())
+                ("Buscar", "Música que casi nadie ha oído".into())
             }
             Tab::Discover if s.is_searching => (s.genre.as_str(), "Buscando…".into()),
             Tab::Discover => (s.genre.as_str(), format!("{songs} por descubrir")),
-            Tab::Queue => ("Cola", songs),
-            Tab::Likes => ("Me gusta", songs),
-            Tab::Local => ("Mi música", songs),
+            Tab::Queue | Tab::Likes | Tab::Local => ("Biblioteca", songs),
         };
         self.title.set_text(title);
         self.detail.set_text(&detail);
+        self.entry
+            .set_visible(matches!(tab, Tab::Discover | Tab::Local));
         self.entry.set_placeholder_text(Some(if tab == Tab::Local {
             "Filtrar"
         } else {
@@ -814,14 +1156,13 @@ impl View {
         let is_busy = tab == Tab::Discover && s.is_searching;
         let is_empty = tracks.is_empty() || is_busy;
         if is_empty {
-            let is_start = tab == Tab::Discover && !is_busy;
             self.skull.set_visible(tab == Tab::Discover);
-            self.genres.set_visible(is_start);
+            self.genres.set_visible(tab == Tab::Discover && !is_busy);
             self.message.set_text(match tab {
                 Tab::Discover if is_busy => "Rebuscando en lo que casi nadie escucha…",
-                Tab::Discover => "Elige un género, escribe el tuyo o deja que decida el Caos",
+                Tab::Discover => "Elige un género o escribe el tuyo",
                 Tab::Queue => "La cola está vacía. Pulsa + en una canción para añadirla",
-                Tab::Likes => "Aquí aparecerán las canciones que marques con ♡",
+                Tab::Likes => "Aquí aparecerán las canciones que marques con ♥",
                 Tab::Local if s.local_state != LocalState::Ready => "Leyendo tu música…",
                 Tab::Local if !s.local_filter.is_empty() => "Ninguna canción coincide",
                 Tab::Local => "No hay canciones en tu carpeta Música",
@@ -837,7 +1178,7 @@ impl View {
         if same {
             for (item, row) in self.rows.borrow().iter() {
                 if let Some(track) = track_of(item) {
-                    row.show(&track, tab == Tab::Queue);
+                    row.show(&track, tab == Tab::Queue, &self.covers);
                     self.mark(s, item, row, &track);
                 }
             }
@@ -858,37 +1199,47 @@ impl View {
             Tab::Queue => s.current == Some(item.position() as usize),
             _ => s.playing().is_some_and(|t| t.id == track.id),
         };
-        row.mark(is_playing, s.liked.contains(&track.id));
+        row.mark(item.position(), is_playing, s.liked.contains(&track.id));
     }
 
     fn sync_player(&self, s: &Session) {
         let track = s.playing();
         self.song
-            .set_text(track.map_or("Nada sonando", |t| &t.title));
+            .set_text(track.map_or("Elige una canción para empezar", |t| &t.title));
         self.artist.set_text(track.map_or("", |t| &t.artist));
         self.artist
             .set_visible(track.is_some_and(|t| !t.artist.is_empty()));
+        self.now_cover.set_visible(track.is_some());
+        self.like.set_visible(track.is_some());
         self.window.set_title(Some(&match track {
             Some(t) => format!("{} — Hierbabuena", t.title),
             None => "Hierbabuena".into(),
         }));
         for widget in [
-            self.like.upcast_ref::<gtk::Widget>(),
-            self.controls.upcast_ref(),
+            self.controls.upcast_ref::<gtk::Widget>(),
             self.progress.upcast_ref(),
         ] {
             widget.set_sensitive(track.is_some());
         }
-        show_like(&self.like, track.is_some_and(|t| s.liked.contains(&t.id)));
-        self.play.set_icon_name(if s.is_playing() {
-            "media-playback-pause-symbolic"
-        } else {
-            "media-playback-start-symbolic"
-        });
+        show_like(
+            &self.like,
+            &self.heart,
+            track.is_some_and(|t| s.liked.contains(&t.id)),
+        );
+        self.play.set(
+            if s.is_playing() {
+                icon::PAUSE
+            } else {
+                icon::PLAY
+            },
+            true,
+        );
         let duration = if track.is_some() { s.duration } else { 0.0 };
         self.end.set_text(&clock(duration as u32));
         self.volume.set_value(s.volume);
-        self.sync_clock(s);
+        toggle_class(&self.shuffle, "puesto", s.is_shuffled);
+        toggle_class(&self.lyrics_button, "puesto", self.lyrics.root.is_visible());
+        toggle_class(&self.sheet, "suena", track.is_some());
     }
 
     fn sync_clock(&self, s: &Session) {
@@ -899,48 +1250,28 @@ impl View {
             0.0
         };
         self.progress.set_value(part);
+        if self.lyrics.root.is_visible() {
+            self.lyrics.follow(s.position, s.is_playing());
+        }
     }
 
     fn sync_cover(self: &Rc<Self>, s: &Session) {
         let Some(track) = s.playing() else {
             self.cover_id.borrow_mut().clear();
-            self.art.set_visible(false);
             return;
         };
         if *self.cover_id.borrow() == track.id {
             return;
         }
         self.cover_id.replace(track.id.clone());
-        self.art.set_visible(self.logo.is_visible());
-        let (weak, track) = (Rc::downgrade(self), track.clone());
-        glib::spawn_future_local(async move {
-            let id = track.id.clone();
-            let image = gio::spawn_blocking(move || cover::load(&track))
-                .await
-                .ok()
-                .flatten();
-            if let Some(view) = weak.upgrade()
-                && *view.cover_id.borrow() == id
-            {
-                view.show_cover(image);
-            }
-        });
-    }
-
-    fn show_cover(&self, image: Option<Vec<u8>>) {
-        // Se reduce al leerla: a tamaño completo puede pesar decenas de MB.
-        let size = COVER * self.window.scale_factor();
-        let picture = image.and_then(|bytes| {
-            let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
-            Pixbuf::from_stream_at_scale(&stream, size, size, true, gio::Cancellable::NONE).ok()
-        });
-        self.art.set_visible_child_name(if picture.is_some() {
-            "caratula"
-        } else {
-            "dibujo"
-        });
-        self.cover
-            .set_paintable(picture.map(|p| gdk::Texture::for_pixbuf(&p)).as_ref());
+        let weak = Rc::downgrade(self);
+        self.covers
+            .show_with_color(track, NOW_COVER, &self.now_picture, move |color| {
+                if let Some(view) = weak.upgrade() {
+                    view.cover_color.set(color);
+                    view.style.apply(view.theme.get(), color);
+                }
+            });
     }
 }
 

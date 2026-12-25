@@ -103,13 +103,22 @@ fn page(agent: &ureq::Agent, query: &str, sort: &str, offset: usize) -> Result<V
     parse(&body).map_err(|e| format!("respuesta inesperada: {e}"))
 }
 
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(20)))
+        .build()
+        .into()
+}
+
+/// Una sola página de una etiqueta: para la portada, que pide varias.
+pub(crate) fn browse(tag: &str) -> Result<Vec<Track>, String> {
+    page(&agent(), tag, "relevant", 0).map_err(|e| format!("Audius no responde: {e}"))
+}
+
 /// Busca un género: lo más relevante (dos páginas) y lo más reciente.
 /// Solo falla si fallan todas las peticiones.
 pub fn search(query: &str) -> Result<Vec<Track>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
-        .build()
-        .into();
+    let agent = agent();
     let requests = [("relevant", 0), ("relevant", PAGE), ("recent", 0)];
 
     let results: Vec<_> = thread::scope(|scope| {

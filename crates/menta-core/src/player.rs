@@ -118,6 +118,19 @@ impl Player {
         self.send(json!(["playlist-play-index", index]))
     }
 
+    /// Cambia el orden sin cortar la que suena, que es la `current` de `tracks`.
+    pub fn reorder(&mut self, tracks: &[Track], current: usize) -> io::Result<()> {
+        // Quita todas menos la que suena, que queda la primera.
+        self.send(json!(["playlist-clear"]))?;
+        for (i, track) in tracks.iter().enumerate() {
+            if i != current {
+                self.append(track)?;
+            }
+        }
+        // mpv la pone «delante de» esa posición: por eso el +1.
+        self.send(json!(["playlist-move", 0, current + 1]))
+    }
+
     pub fn remove(&mut self, index: usize) -> io::Result<()> {
         self.send(json!(["playlist-remove", index]))
     }
@@ -264,12 +277,12 @@ mod tests {
             ..Track::default()
         };
 
-        let (mut player, events) = Player::start(true).expect("hace falta mpv");
+        let (mut player, mut events) = Player::start(true).expect("hace falta mpv");
         player
             .play(&[track.clone(), track.clone(), track], 2)
             .unwrap();
         let mut first = None;
-        for event in events {
+        for event in events.by_ref() {
             match event {
                 Event::Opening => player.ask_index().unwrap(),
                 Event::Index(i) => {
@@ -279,7 +292,27 @@ mod tests {
                 _ => {}
             }
         }
-        std::fs::remove_file(path).unwrap();
         assert_eq!(first, Some(2));
+
+        // Reordenar no la corta, y sigue siendo la que toca.
+        let other = Track {
+            stream_url: "/no/existe".into(),
+            ..Track::default()
+        };
+        let playing = Track {
+            stream_url: path.to_str().unwrap().into(),
+            ..Track::default()
+        };
+        player.reorder(&[other.clone(), playing, other], 1).unwrap();
+        player.ask_index().unwrap();
+        let index = events.find_map(|e| {
+            if let Event::Index(i) = e {
+                Some(i)
+            } else {
+                None
+            }
+        });
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(index, Some(1));
     }
 }

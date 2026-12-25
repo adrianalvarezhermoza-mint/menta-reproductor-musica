@@ -1,16 +1,13 @@
 //! Lo que pasa en Menta mientras está abierta: listas, cola y reproducción.
 //! Lo comparten la terminal y la ventana; cada una solo dibuja y traduce teclas.
-use std::{
-    collections::HashSet,
-    io,
-    sync::Arc,
-    thread,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::HashSet, io, sync::Arc, thread};
 
 use crate::{
     Track, audius, filters, local,
+    lyrics::{self, Lyrics},
     player::{Event, Player},
+    random,
+    sections::{self, HOME, STATIONS, Section, SectionId, Status},
     store::Store,
 };
 
@@ -76,6 +73,20 @@ pub enum Update {
         result: Result<Vec<Track>, String>,
     },
     Local(Vec<Track>),
+    Section {
+        id: SectionId,
+        batch: u32,
+        result: Result<Vec<Track>, String>,
+    },
+    Station {
+        index: usize,
+        search: u32,
+        result: Result<Vec<Track>, String>,
+    },
+    Lyrics {
+        id: String,
+        result: Result<Option<Lyrics>, String>,
+    },
 }
 
 /// Qué lista ha cambiado entera, por si la interfaz quiere volver arriba.
@@ -86,11 +97,28 @@ pub enum Changed {
     Local,
 }
 
+/// La letra de lo que suena.
+#[derive(Default)]
+pub enum LyricsState {
+    /// Nadie la ha pedido.
+    #[default]
+    Idle,
+    Loading,
+    Missing,
+    Failed(String),
+    Ready(Lyrics),
+}
+
+const SECTION_AGE: u64 = 6 * 3600;
+
 type Notify = Arc<dyn Fn(Update) + Send + Sync>;
 
 pub struct Session {
     pub discover: Vec<Track>,
     pub queue: Vec<Track>,
+    /// La cola en su orden de siempre, para volver a él al quitar el azar.
+    ordered: Vec<Track>,
+    pub is_shuffled: bool,
     pub likes: Vec<Track>,
     pub liked: HashSet<String>,
     pub local: Vec<Track>,
@@ -105,10 +133,20 @@ pub struct Session {
     /// Segundos que dura lo que suena.
     pub duration: f64,
     pub volume: f64,
+    /// Las de [`HOME`], en su orden, y CyberMint al final.
+    pub sections: [Section; 5],
+    /// Emisora que suena, y si aún se está sintonizando.
+    pub station: Option<usize>,
+    pub is_tuning: bool,
+    pub lyrics: LyricsState,
+    /// Canción de `lyrics`.
+    pub lyrics_id: String,
     /// Último aviso para quien escucha.
     pub notice: String,
     is_heard: bool,
     search: u32,
+    /// Tanda de cada sección, para ignorar las que lleguen tarde.
+    batches: [u32; 5],
     silent: bool,
     player: Option<Player>,
     store: Store,
@@ -125,6 +163,8 @@ impl Session {
         let mut session = Session {
             discover: Vec::new(),
             queue: Vec::new(),
+            ordered: Vec::new(),
+            is_shuffled: false,
             likes: Vec::new(),
             liked: HashSet::new(),
             local: Vec::new(),
@@ -137,9 +177,15 @@ impl Session {
             position: 0.0,
             duration: 0.0,
             volume: 100.0,
+            sections: Default::default(),
+            station: None,
+            is_tuning: false,
+            lyrics: LyricsState::default(),
+            lyrics_id: String::new(),
             notice: String::new(),
             is_heard: false,
             search: 0,
+            batches: [0; 5],
             silent,
             player: None,
             store,
@@ -201,6 +247,39 @@ impl Session {
                 self.local = tracks;
                 self.local_state = LocalState::Ready;
                 return Changed::Local;
+            }
+            Update::Section { id, batch, result } => {
+                if batch == self.batches[id as usize] {
+                    self.section_loaded(id, result);
+                }
+            }
+            Update::Station {
+                index,
+                search,
+                result,
+            } => {
+                if search == self.search && self.station == Some(index) {
+                    self.is_tuning = false;
+                    match result {
+                        Ok(tracks) if !tracks.is_empty() => {
+                            self.start(tracks, 0);
+                            self.station = Some(index);
+                        }
+                        Ok(_) => {
+                            self.lose_signal("La estación no tiene señal ahora. Prueba otra vez.")
+                        }
+                        Err(e) => self.lose_signal(&e),
+                    }
+                }
+            }
+            Update::Lyrics { id, result } => {
+                if id == self.lyrics_id {
+                    self.lyrics = match result {
+                        Ok(Some(lyrics)) => LyricsState::Ready(lyrics),
+                        Ok(None) => LyricsState::Missing,
+                        Err(e) => LyricsState::Failed(e),
+                    };
+                }
             }
         }
         Changed::Nothing
@@ -292,10 +371,160 @@ impl Session {
 
     /// Botón del Caos: género al azar, y suena al instante.
     pub fn chaos(&mut self) {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos());
-        self.search(CHAOS[now as usize / 1000 % CHAOS.len()], true);
+        self.search(CHAOS[random::below(CHAOS.len())], true);
+    }
+
+    // --- portada ------------------------------------------------------------
+
+    /// Tus géneros: las etiquetas que más se repiten entre tus ♥.
+    pub fn tastes(&self) -> Vec<String> {
+        // «electronic» y compañía no dicen nada.
+        const VAGUE: [&str; 6] = [
+            "electronic",
+            "other",
+            "alternative",
+            "music",
+            "experimental",
+            "pop",
+        ];
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for tag in self
+            .likes
+            .iter()
+            .flat_map(|t| &t.tags)
+            .filter(|t| !VAGUE.contains(&t.as_str()))
+        {
+            match counts.iter_mut().find(|(name, _)| name == tag) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((tag, 1)),
+            }
+        }
+        counts.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+        counts
+            .into_iter()
+            .take(5)
+            .map(|(name, _)| name.to_string())
+            .collect()
+    }
+
+    /// Llena la portada con lo guardado hace poco o con una tanda nueva.
+    pub fn load_home(&mut self, hour: u32, force: bool) {
+        for id in HOME {
+            self.load_section(id, hour, force);
+        }
+    }
+
+    pub fn load_section(&mut self, id: SectionId, hour: u32, force: bool) {
+        let i = id as usize;
+        if !force && !matches!(self.sections[i].status, Status::Idle | Status::Failed(_)) {
+            return;
+        }
+        let key = format!("seccion:{i}");
+        if !force && let Some((tags, description, tracks)) = self.store.cached(&key, SECTION_AGE) {
+            self.sections[i] = Section {
+                status: Status::Ready,
+                description,
+                tags,
+                tracks,
+            };
+            return;
+        }
+        let (tags, description) = id.plan(&self.tastes(), hour);
+        self.batches[i] += 1;
+        let section = &mut self.sections[i];
+        section.status = Status::Loading;
+        section.description = description;
+        section.tags = tags.clone();
+        let (notify, batch) = (self.notify.clone(), self.batches[i]);
+        let known = self.store.known().unwrap_or_default();
+        thread::spawn(move || {
+            let result = sections::load(id, &tags, &known);
+            notify(Update::Section { id, batch, result });
+        });
+    }
+
+    fn section_loaded(&mut self, id: SectionId, result: Result<Vec<Track>, String>) {
+        let section = &mut self.sections[id as usize];
+        match result {
+            Ok(tracks) => {
+                section.status = Status::Ready;
+                section.tracks = tracks;
+                if !section.tracks.is_empty() {
+                    let value = (&section.tags, &section.description, &section.tracks);
+                    self.store
+                        .cache(&format!("seccion:{}", id as usize), &value);
+                }
+            }
+            Err(e) => section.status = Status::Failed(e),
+        }
+    }
+
+    pub fn play_section(&mut self, id: SectionId, index: usize) {
+        let tracks = self.sections[id as usize].tracks.clone();
+        self.start(tracks, index);
+    }
+
+    /// Enciende una emisora; si ya suena, la pausa o la sigue.
+    pub fn tune(&mut self, index: usize) {
+        if self.station == Some(index) {
+            if !self.is_tuning {
+                self.toggle_pause();
+            }
+            return;
+        }
+        self.search += 1;
+        self.is_searching = false;
+        self.station = Some(index);
+        self.is_tuning = true;
+        let known = self.store.known().unwrap_or_default();
+        let (notify, search) = (self.notify.clone(), self.search);
+        thread::spawn(move || {
+            let result = sections::tune(&STATIONS[index], &known);
+            notify(Update::Station {
+                index,
+                search,
+                result,
+            });
+        });
+    }
+
+    fn lose_signal(&mut self, reason: &str) {
+        self.station = None;
+        self.notice = reason.into();
+    }
+
+    // --- letras -------------------------------------------------------------
+
+    /// Pide la letra de lo que suena, si no la tiene ya.
+    pub fn load_lyrics(&mut self) {
+        let Some(track) = self.playing().cloned() else {
+            self.lyrics = LyricsState::Idle;
+            self.lyrics_id.clear();
+            return;
+        };
+        if self.lyrics_id == track.id {
+            return;
+        }
+        self.lyrics_id = track.id.clone();
+        self.lyrics = LyricsState::Loading;
+        let notify = self.notify.clone();
+        thread::spawn(move || {
+            let result = lyrics::find(&track.artist, &track.title, track.duration_secs.into());
+            notify(Update::Lyrics {
+                id: track.id,
+                result,
+            });
+        });
+    }
+
+    // --- ajustes ------------------------------------------------------------
+
+    pub fn setting(&self, key: &str) -> Option<String> {
+        self.store.cached(&format!("ajuste:{key}"), u32::MAX.into())
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) {
+        self.store.cache(&format!("ajuste:{key}"), &value);
     }
 
     /// Lee la carpeta de música la primera vez que hace falta.
@@ -357,9 +586,53 @@ impl Session {
             return self.control(|p| p.play_index(index));
         }
         let tracks: Vec<Track> = self.tracks(tab).into_iter().cloned().collect();
+        self.start(tracks, index);
+    }
+
+    fn start(&mut self, tracks: Vec<Track>, index: usize) {
         if index < tracks.len() && self.ensure_player() {
+            self.ordered = tracks.clone();
+            let (tracks, index) = if self.is_shuffled {
+                (shuffled_from(tracks, index), 0)
+            } else {
+                (tracks, index)
+            };
             self.control(|p| p.play(&tracks, index));
             self.queue = tracks;
+            self.station = None;
+            self.is_tuning = false;
+        }
+    }
+
+    /// Aleatorio: baraja lo que queda por sonar, o vuelve al orden de siempre.
+    /// La canción que suena no se corta.
+    pub fn toggle_shuffle(&mut self) {
+        self.is_shuffled = !self.is_shuffled;
+        self.notice = if self.is_shuffled {
+            "Aleatorio activado"
+        } else {
+            "Aleatorio desactivado"
+        }
+        .into();
+        let Some(current) = self.current else { return };
+        let (queue, current) = if self.is_shuffled {
+            (shuffled_from(self.queue.clone(), current), 0)
+        } else {
+            let id = &self.queue[current].id;
+            let place = self.ordered.iter().position(|t| t.id == *id).unwrap_or(0);
+            (self.ordered.clone(), place)
+        };
+        self.control(|p| p.reorder(&queue, current));
+        self.queue = queue;
+        self.current = Some(current);
+    }
+
+    /// Una lista entera, barajada.
+    pub fn play_shuffled(&mut self, tracks: Vec<Track>) {
+        if !tracks.is_empty() {
+            self.is_shuffled = true;
+            let first = random::below(tracks.len());
+            self.start(tracks, first);
         }
     }
 
@@ -370,6 +643,7 @@ impl Session {
         }
         self.control(|p| p.append(&track));
         self.notice = format!("A la cola: {}", track.title);
+        self.ordered.push(track.clone());
         self.queue.push(track);
         if self.current.is_none() {
             let last = self.queue.len() - 1;
@@ -382,7 +656,10 @@ impl Session {
             return;
         }
         self.control(|p| p.remove(index));
-        self.queue.remove(index);
+        let removed = self.queue.remove(index);
+        if let Some(i) = self.ordered.iter().position(|t| t.id == removed.id) {
+            self.ordered.remove(i);
+        }
         // Si era la que sonaba, mpv abre la siguiente y avisa él mismo.
         if let Some(current) = self.current.filter(|&c| index < c) {
             self.current = Some(current - 1);
@@ -438,6 +715,14 @@ impl Session {
         };
         self.load_likes();
     }
+}
+
+/// La elegida primero y el resto al azar.
+fn shuffled_from(mut tracks: Vec<Track>, first: usize) -> Vec<Track> {
+    let chosen = tracks.remove(first);
+    let mut queue = vec![chosen];
+    queue.extend(random::shuffled(tracks));
+    queue
 }
 
 #[cfg(test)]
@@ -497,6 +782,62 @@ mod tests {
         assert_eq!(s.playing().unwrap().id, "c");
         s.remove_from_queue(9);
         assert_eq!(s.queue.len(), 2);
+    }
+
+    #[test]
+    fn shuffle_keeps_the_song_and_can_be_undone() {
+        let mut s = session();
+        s.queue = (0..20).map(|i| track(&i.to_string(), "T")).collect();
+        s.ordered = s.queue.clone();
+        s.current = Some(7);
+        s.toggle_shuffle();
+        assert_eq!(s.playing().unwrap().id, "7");
+        assert_ne!(s.queue, s.ordered);
+        assert_eq!(s.queue.len(), 20);
+        s.remove_from_queue(0);
+        s.current = Some(3);
+        let playing = s.playing().unwrap().id.clone();
+        s.toggle_shuffle();
+        assert_eq!(s.playing().unwrap().id, playing);
+        assert_eq!(s.queue, s.ordered);
+        assert!(s.queue.iter().all(|t| t.id != "7"));
+    }
+
+    #[test]
+    fn tastes_come_from_what_you_like() {
+        let mut s = session();
+        let tagged = |id: &str, tags: &[&str]| Track {
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            ..track(id, id)
+        };
+        s.likes = vec![
+            tagged("a", &["electronic", "dub"]),
+            tagged("b", &["ska", "dub"]),
+        ];
+        assert_eq!(s.tastes(), ["dub", "ska"]);
+    }
+
+    #[test]
+    fn late_batches_and_lyrics_are_ignored() {
+        let mut s = session();
+        s.batches[SectionId::Vhs as usize] = 2;
+        let batch = |batch| Update::Section {
+            id: SectionId::Vhs,
+            batch,
+            result: Ok(vec![track("a", "A")]),
+        };
+        s.update(batch(1));
+        assert!(s.sections[SectionId::Vhs as usize].tracks.is_empty());
+        s.update(batch(2));
+        assert_eq!(s.sections[SectionId::Vhs as usize].tracks.len(), 1);
+
+        s.lyrics_id = "b".into();
+        s.lyrics = LyricsState::Loading;
+        s.update(Update::Lyrics {
+            id: "a".into(),
+            result: Ok(None),
+        });
+        assert!(matches!(s.lyrics, LyricsState::Loading));
     }
 
     #[test]

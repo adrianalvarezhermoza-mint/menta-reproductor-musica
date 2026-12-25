@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Isla central de la barra de arriba: hora o reproductor, y aviso de cancion.
+
+Si la cancion tiene letra sincronizada, ensena el verso que suena en vez del
+nombre. La busca "menta --letra" (LRCLIB) una sola vez y la guarda.
+
+  isla            la lanza Waybar; escribe la hora o la cancion que suena
+  isla cambiar    pasa de hora a reproductor y al reves (clic en la isla)
+"""
+import bisect, html, json, os, re, signal, subprocess, sys, threading, time
+from urllib.parse import unquote, urlparse
+
+LETRAS = 42              # largo maximo de "titulo - artista"
+LETRA = True             # False: siempre el nombre de la cancion
+LETRAS_VERSO = 60        # largo maximo de un verso
+ADELANTO = 0.25          # segundos antes, para leerlo a tiempo
+AVISOS = False           # True: aviso con la portada al cambiar de cancion
+SIN_AVISO = ("falkon", "chromium", "firefox")     # los videos de la web no avisan
+
+RUN = os.environ["XDG_RUNTIME_DIR"]
+MODO = os.path.join(RUN, "isla-%s.modo" % os.environ.get("WAYLAND_DISPLAY", "x"))
+cambio = threading.Event()
+mover = threading.Event()
+cancion = None           # (reproductor, estado, titulo, artista, portada, microsegundos)
+versos = None            # ((titulo, artista), [segundos], [textos])
+reloj = None             # (segundo de la cancion, cuando se miro)
+
+
+def es_musica():
+    return os.path.exists(MODO)
+
+
+if sys.argv[1:] == ["cambiar"]:
+    os.remove(MODO) if es_musica() else open(MODO, "w").close()
+    sys.exit()          # la isla mira el modo cada 0,2 s
+
+
+def nombre(c):
+    """(artista, titulo) sin repetir: mpv suele dar "Artista - Titulo"."""
+    titulo, artista = c[2], c[3]
+    if artista and titulo.lower().startswith(artista.lower() + " - "):
+        titulo = titulo[len(artista) + 3:]
+    elif not artista and " - " in titulo:
+        artista, titulo = titulo.split(" - ", 1)
+    return artista.strip(), titulo.strip()
+
+
+def verso():
+    """El verso que suena ahora, o "" si no hay letra o es una parte sin voz."""
+    v, r, c = versos, reloj, cancion
+    if not (v and r and c and v[0] == c[2:4]):
+        return ""
+    segundo = r[0] + (time.monotonic() - r[1] if c[1] == "Playing" else 0)
+    i = bisect.bisect_right(v[1], segundo + ADELANTO) - 1
+    return v[2][i] if i >= 0 else ""
+
+
+def buscar_letra(c):
+    """En su propio hilo: tarda lo que tarde la red."""
+    global versos
+    artista, titulo = nombre(c)
+    try:
+        segundos = str(int(c[5] or 0) // 1000000)
+        p = subprocess.run(["menta", "--letra", artista, titulo, segundos],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return
+    lineas = []
+    for l in p.stdout.splitlines():
+        texto = re.sub(r"\[[^\]]*\]", "", l).strip()
+        for m, s in re.findall(r"\[(\d+):(\d+(?:\.\d+)?)\]", l):
+            lineas.append((int(m) * 60 + float(s), texto))
+    lineas.sort()
+    if lineas and cancion and cancion[2:4] == c[2:4]:
+        versos = (c[2:4], [x[0] for x in lineas], [x[1] for x in lineas])
+        cambio.set()
+
+
+def seguir():
+    """Mira por donde va la cancion: al cambiar algo y cada 5 s, por si saltas."""
+    global reloj
+    pedida = visto = None
+    while True:
+        c = cancion
+        activa = (LETRA and es_musica() and c and c[2] and c[1] in ("Playing", "Paused")
+                  and not c[0].lower().startswith(SIN_AVISO))
+        if activa and pedida != c[2:4]:
+            pedida = c[2:4]
+            if nombre(c)[0]:
+                threading.Thread(target=buscar_letra, args=(c,), daemon=True).start()
+        if activa and versos and versos[0] == c[2:4]:
+            if c[1] == "Playing" or visto != c[:4]:
+                try:
+                    s = subprocess.run(["playerctl", "-p", c[0], "position"],
+                                       capture_output=True, text=True, timeout=2).stdout
+                    reloj = (float(s), time.monotonic())
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    reloj = None
+            visto = c[:4]
+        mover.wait(5)
+        mover.clear()
+
+
+def pintar():
+    if not es_musica():
+        return {"text": "󰥔  " + time.strftime("%H:%M"), "class": "hora"}
+    if not cancion or cancion[1] == "Stopped" or not cancion[2]:
+        return {"text": "󰝛  Sin música", "class": "nada"}
+    t = verso() if LETRA else ""
+    clase, largo = ("letra", LETRAS_VERSO) if t else ("suena", LETRAS)
+    if not t:
+        t = " - ".join(x for x in reversed(nombre(cancion)) if x)
+    if len(t) > largo:
+        t = t[:largo - 1].rstrip() + "…"
+    suena = cancion[1] == "Playing"
+    return {"text": ("󰏤  " if suena else "󰐊  ") + html.escape(t),
+            "class": clase if suena else "pausa"}
+
+
+def avisar(c):
+    foto = unquote(urlparse(c[4]).path) if c[4].startswith("file://") else ""
+    orden = ["notify-send", "-a", "musica", "-t", "4000",
+             "-h", "string:x-canonical-private-synchronous:musica"]
+    if os.path.isfile(foto):
+        orden += ["-i", foto]
+    subprocess.run(orden + ["--", c[2], html.escape(c[3])], stderr=subprocess.DEVNULL)
+
+
+def escuchar():
+    global cancion
+    formato = "\t".join("{{%s}}" % x for x in ("playerName", "status", "title", "artist", "mpris:artUrl", "mpris:length"))
+    while True:
+        try:
+            p = subprocess.Popen(["playerctl", "--follow", "metadata", "--format", formato],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            return
+        hijos.append(p)
+        for l in p.stdout:
+            d = l.rstrip("\n").split("\t")
+            cancion = tuple(d) if len(d) == 6 else None
+            cambio.set()
+            mover.set()
+        cancion = None
+        time.sleep(2)
+
+
+def salir(*_):
+    for p in hijos:
+        p.terminate()
+    os._exit(0)
+
+
+hijos = []
+signal.signal(signal.SIGTERM, salir)
+threading.Thread(target=escuchar, daemon=True).start()
+if LETRA:
+    threading.Thread(target=seguir, daemon=True).start()
+antes = avisada = pendiente = None
+modo = es_musica()
+while True:
+    if modo != es_musica():             # recien cambiada con un clic
+        modo = not modo
+        mover.set()
+    ahora = json.dumps(pintar(), ensure_ascii=False)
+    if ahora != antes:
+        antes = ahora
+        try:
+            print(ahora, flush=True)
+        except OSError:
+            salir()
+    c = cancion
+    if AVISOS and c and c[1] == "Playing" and c[2] and c[2:4] != avisada:
+        if pendiente and pendiente[0] == c[2:4]:
+            if time.monotonic() - pendiente[1] > 0.5:         # da tiempo a la portada
+                avisada = c[2:4]
+                if not c[0].lower().startswith(SIN_AVISO):
+                    avisar(c)
+        else:
+            pendiente = (c[2:4], time.monotonic())
+    if os.getppid() == 1:
+        salir()
+    cambio.wait(0.2)
+    cambio.clear()

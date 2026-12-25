@@ -114,6 +114,7 @@ impl App {
                 }
             }
             KeyCode::Char(' ') => self.session.toggle_pause(),
+            KeyCode::Char('r') => self.shuffle(),
             KeyCode::Char('n') => self.session.next(),
             KeyCode::Char('p') => self.session.previous(),
             KeyCode::Left => self.session.seek(-10),
@@ -216,6 +217,16 @@ impl App {
             if self.tab != Tab::Queue {
                 self.tables[Tab::Queue as usize].select(Some(i));
             }
+        }
+    }
+
+    /// Si no suena nada, empieza la lista abierta en orden aleatorio.
+    fn shuffle(&mut self) {
+        let tracks: Vec<Track> = self.visible().into_iter().cloned().collect();
+        if self.session.current.is_none() && !tracks.is_empty() {
+            self.session.play_shuffled(tracks);
+        } else {
+            self.session.toggle_shuffle();
         }
     }
 

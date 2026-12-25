@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 menta-core = { path = "../menta-core" }
-gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+pango = { version = "0.22", features = ["v1_56"] }
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false }

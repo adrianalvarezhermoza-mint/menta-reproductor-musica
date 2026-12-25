@@ -301,7 +301,18 @@ fn draw_keys(frame: &mut Frame, app: &App, first: Rect, second: Rect) {
         ("Tab", "sección"),
         ("q", "salir"),
     ];
-    let controls = [("Espacio", "pausa"), ("n p", "cambiar")];
+    let controls = [
+        ("Espacio", "pausa"),
+        ("n p", "cambiar"),
+        (
+            "r",
+            if app.session.is_shuffled {
+                "azar sí"
+            } else {
+                "azar no"
+            },
+        ),
+    ];
     let render = |keys: Vec<&(&'static str, &'static str)>| {
         let spans = keys.into_iter().flat_map(|(key, what)| {
             [

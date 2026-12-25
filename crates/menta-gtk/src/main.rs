@@ -1,6 +1,11 @@
 //! Hierbabuena: Menta en una ventana.
+mod covers;
+mod home;
+mod icon;
+mod lyrics;
 mod row;
 mod theme;
+mod ui;
 mod view;
 
 use std::{cell::RefCell, env, process::ExitCode, rc::Rc};
@@ -56,7 +61,6 @@ fn main() -> ExitCode {
                 return app.quit();
             }
         };
-        theme::apply();
         let new = View::new(app, store, silent);
         if !genre.is_empty() {
             new.search(&genre, true);

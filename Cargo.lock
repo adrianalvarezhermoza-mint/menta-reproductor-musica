@@ -1099,6 +1099,7 @@ dependencies = [
  "futures-util",
  "gtk4",
  "menta-core",
+ "pango",
 ]
 
 [[package]]

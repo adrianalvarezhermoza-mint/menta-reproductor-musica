@@ -2,6 +2,7 @@
 use std::{collections::HashSet, env, fs, path::PathBuf};
 
 use rusqlite::{Connection, Result, params};
+use serde::{Serialize, de::DeserializeOwned};
 
 use crate::Track;
 
@@ -38,6 +39,9 @@ impl Store {
                  added_at INTEGER NOT NULL DEFAULT (unixepoch()));
              CREATE TABLE IF NOT EXISTS heard (
                  id TEXT PRIMARY KEY, artist TEXT NOT NULL, title TEXT NOT NULL,
+                 at INTEGER NOT NULL DEFAULT (unixepoch()));
+             CREATE TABLE IF NOT EXISTS cache (
+                 key TEXT PRIMARY KEY, value TEXT NOT NULL,
                  at INTEGER NOT NULL DEFAULT (unixepoch()));",
         )?;
         Ok(Store(db))
@@ -80,6 +84,29 @@ impl Store {
         Ok(())
     }
 
+    /// Algo guardado con [`Store::cache`] hace menos de `max_age` segundos.
+    pub fn cached<T: DeserializeOwned>(&self, key: &str, max_age: u64) -> Option<T> {
+        let json: String = self
+            .0
+            .query_row(
+                "SELECT value FROM cache WHERE key = ?1 AND at > unixepoch() - ?2",
+                params![key, max_age as i64],
+                |row| row.get(0),
+            )
+            .ok()?;
+        serde_json::from_str(&json).ok()
+    }
+
+    /// Si no se puede guardar no pasa nada: se volverá a pedir.
+    pub fn cache<T: Serialize>(&self, key: &str, value: &T) {
+        if let Ok(json) = serde_json::to_string(value) {
+            let _ = self.0.execute(
+                "INSERT OR REPLACE INTO cache (key, value) VALUES (?1, ?2)",
+                params![key, json],
+            );
+        }
+    }
+
     /// Lo que ya no hay que recomendar: escuchado o con ♥.
     pub fn known(&self) -> Result<HashSet<String>> {
         let mut query = self
@@ -117,6 +144,15 @@ mod tests {
         assert_eq!(store.likes().unwrap(), [b.clone(), a]);
         assert!(!store.toggle_like(&b).unwrap());
         assert_eq!(store.likes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cache_expires() {
+        let store = Store::in_memory().unwrap();
+        store.cache("a", &vec![1, 2]);
+        assert_eq!(store.cached::<Vec<i32>>("a", 60), Some(vec![1, 2]));
+        assert_eq!(store.cached::<Vec<i32>>("a", 0), None);
+        assert_eq!(store.cached::<Vec<i32>>("b", 60), None);
     }
 
     #[test]
