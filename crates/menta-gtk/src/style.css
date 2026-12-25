@@ -306,6 +306,7 @@ scale slider { background: var(--accent); border: none; box-shadow: none; border
 scale:hover slider { opacity: 1; }
 
 .aviso { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 16px; }
+tooltip { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
 popover > contents { background: var(--surface); color: var(--fg); border: 1px solid var(--line); border-radius: 14px; padding: 10px; }
 popover > arrow { background: none; border: none; }
 .opcion { border-radius: 9px; padding: 8px 10px; }

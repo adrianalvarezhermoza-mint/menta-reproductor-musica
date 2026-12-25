@@ -72,7 +72,9 @@ ni ♪, por eso `<3`) y los 16 colores de la paleta activa. Una prueba lo vigila
 
 La ventana toma los colores de `~/.config/menta/colores.css` si existe y los cambia
 en vivo. Dibujar con la tarjeta gráfica triplicaba su memoria (182 MB frente a 61),
-por eso usa `cairo`; sin animaciones, porque cada una redibuja 30 veces por segundo.
+por eso usa `cairo`; sin animaciones (ni siquiera el parpadeo del cursor), porque cada
+una redibuja decenas de veces por segundo. Los degradados del fondo se dibujan una sola
+vez a una imagen (`backdrop.rs`). Sonando gasta entre un 1,4 y un 6 % de un núcleo.
 
 Reglas de consumo: nada de sondeos (los hilos duermen hasta que pasa algo),
 redibujar solo con cambios y búfer de `mpv` limitado a 4 MB.
@@ -98,11 +100,13 @@ qué hacer cuando los ♥ casi igualan a las reproducciones.
 
 - [x] **1. Sonido.** `menta GÉNERO` busca en Audius, filtra y reproduce.
 - [x] **2. Terminal.** Búsqueda, Botón del Caos, cola, ♥, historial y música local.
-- [x] **3. Ventana.** «Hierbabuena», con GTK4: lo mismo que la terminal y carátulas.
+- [x] **3. Ventana.** «Hierbabuena», con GTK4: lo mismo que la terminal, carátulas
+      y la estética de la 0.7.1.
       *Pendiente del visto bueno.*
 - [ ] **4. Cerebro.** Last.fm: tus géneros, artistas afines y Cápsula Anónima.
 - [ ] **5. Más fuentes.** Internet Archive, Radio Browser y Jamendo.
-- [ ] **6. Extras.** Letras, temas y el resto de secciones.
+- [ ] **6. Extras.** Hechos: letras, temas, NTS, tecla R y la isla con letras
+      (`extras/isla`). Falta el resto de secciones.
 - [ ] **7. Limpieza y 1.0.** Borrar la parte web y reescribir el README.
 
 Un paso está terminado cuando sus pruebas pasan, `clippy` no avisa de nada y la

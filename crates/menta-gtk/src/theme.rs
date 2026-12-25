@@ -254,6 +254,8 @@ impl Style {
         let add = |provider: &CssProvider, priority| {
             gtk::style_context_add_provider_for_display(&display, provider, priority);
         };
+        // El parpadeo es una animación: con el buscador abierto gastaba un 40 % de CPU.
+        gtk::Settings::for_display(&display).set_gtk_cursor_blink(false);
         let style = CssProvider::new();
         style.load_from_string(include_str!("style.css"));
         add(&style, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);

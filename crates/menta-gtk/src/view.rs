@@ -17,6 +17,7 @@ use menta_core::{
 };
 
 use crate::{
+    backdrop::Backdrop,
     covers::{self, Covers},
     home::{Action, Home},
     icon::{self, Icon},
@@ -567,9 +568,10 @@ impl View {
             .margin_bottom(108)
             .can_target(false)
             .build();
-        let overlay = gtk::Overlay::builder().child(&sheet).build();
-        // El fondo va aparte: si contuviera el reloj, cada segundo se repintaría
-        // la ventana entera (de un 1 % de CPU a más de un 20 %).
+        let overlay = gtk::Overlay::builder()
+            .child(&Backdrop::new(&sheet))
+            .build();
+        // Encima y no dentro: el reloj obligaría a dibujar el fondo cada segundo.
         overlay.add_overlay(&content);
         overlay.set_measure_overlay(&content, true);
         overlay.add_overlay(&notice_box);

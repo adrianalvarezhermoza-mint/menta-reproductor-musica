@@ -1,12 +1,13 @@
 # Estado del proyecto
 
 > **Para la IA:** leer al inicio de cada sesión de este proyecto y actualizar al final.
-> **Última actualización:** 2026-12-24
+> **Última actualización:** 2026-12-25
 
 ## Dónde estamos
 
 - **Rama `nativa`:** reescritura en Rust según `PLAN.md`. Hechos el sonido,
-  la terminal (aprobada) y la ventana «Hierbabuena» (pendiente del visto bueno);
+  la terminal (aprobada) y la ventana «Hierbabuena» con la estética de la 0.7.1
+  y letras (instalada, pendiente del visto bueno), y la isla con letras;
   después sigue Last.fm.
   La rama y la etiqueta `v0.7.1` están solo en local, sin subir.
 

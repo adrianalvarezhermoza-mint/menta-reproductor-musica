@@ -1,4 +1,5 @@
 //! Hierbabuena: Menta en una ventana.
+mod backdrop;
 mod covers;
 mod home;
 mod icon;
