@@ -12,7 +12,11 @@ use std::{
 };
 
 use app::{App, Message};
-use menta_core::{audius, filters, store::Store};
+use menta_core::{
+    audius, filters,
+    session::{Session, Update},
+    store::Store,
+};
 use ratatui::{
     DefaultTerminal,
     crossterm::{
@@ -105,17 +109,19 @@ fn read_input(tx: Sender<Message>) {
 
 fn run(terminal: &mut DefaultTerminal, options: Options, store: Store) -> io::Result<()> {
     let (tx, rx) = mpsc::channel();
-    let mut app = App::new(store, tx.clone(), options.silent);
+    let updates = tx.clone();
+    let notify = move |update: Update| drop(updates.send(Message::Session(update)));
+    let mut app = App::new(Session::new(store, options.silent, notify));
     thread::spawn(move || read_input(tx));
     if !options.genre.is_empty() {
-        app.search(options.genre, true);
+        app.session.search(&options.genre, true);
     }
 
     let mut next_tick = Instant::now() + TICK;
     while !app.should_quit {
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
         // Sin música sonando no hay reloj: Menta duerme del todo.
-        let message = if app.is_playing() {
+        let message = if app.session.is_playing() {
             rx.recv_timeout(next_tick.saturating_duration_since(Instant::now()))
         } else {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -123,7 +129,7 @@ fn run(terminal: &mut DefaultTerminal, options: Options, store: Store) -> io::Re
         match message {
             Ok(message) => app.handle(message),
             Err(RecvTimeoutError::Timeout) => {
-                app.tick();
+                app.session.tick();
                 next_tick = Instant::now() + TICK;
             }
             Err(RecvTimeoutError::Disconnected) => break,

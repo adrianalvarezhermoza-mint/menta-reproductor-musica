@@ -21,6 +21,8 @@ pub struct Track {
     pub is_playable: bool,
     /// Dirección web o ruta que entiende `mpv`.
     pub stream_url: String,
+    /// Vacía si no hay o si va dentro del archivo.
+    pub cover_url: String,
 }
 
 impl Track {

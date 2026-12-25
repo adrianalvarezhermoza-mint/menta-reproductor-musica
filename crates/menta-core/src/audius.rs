@@ -32,6 +32,13 @@ struct ApiTrack {
     is_ai_labeled: Option<bool>,
     remix_of: Option<serde_json::Value>,
     user: Option<ApiUser>,
+    artwork: Option<Artwork>,
+}
+
+#[derive(Deserialize)]
+struct Artwork {
+    #[serde(rename = "480x480")]
+    medium: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +74,7 @@ impl From<ApiTrack> for Track {
             approvals: t.favorite_count.unwrap_or(0) + t.repost_count.unwrap_or(0),
             // Dirección estable: redirige a una firmada, que sí caduca.
             stream_url: format!("{API}/tracks/{}/stream", t.id),
+            cover_url: t.artwork.and_then(|a| a.medium).unwrap_or_default(),
             id: format!("audius:{}", t.id),
         }
     }
@@ -135,10 +143,11 @@ mod tests {
     fn reads_a_track_with_missing_and_null_fields() {
         let json = r#"{"data":[{"id":"g6gJq","title":"Escape","genre":"Electronic","tags":"Vaporwave, retrowave",
             "duration":307,"play_count":463,"favorite_count":34,"repost_count":26,"is_streamable":true,
-            "remix_of":null,"user":{"name":"c152","otra_cosa":1}}]}"#;
+            "remix_of":null,"artwork":{"480x480":"https://x/480.jpg","mirrors":[]},"user":{"name":"c152","otra_cosa":1}}]}"#;
         let t = &parse(json).unwrap()[0];
         assert_eq!(t.artist, "c152");
         assert_eq!(t.id, "audius:g6gJq");
+        assert_eq!(t.cover_url, "https://x/480.jpg");
         assert_eq!(t.approvals, 60);
         assert_eq!(t.tags, ["electronic", "vaporwave", "retrowave"]);
         assert!(t.is_playable && !t.is_remix && !t.is_ai);

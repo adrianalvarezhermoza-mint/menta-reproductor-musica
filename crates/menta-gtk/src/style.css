@@ -1,0 +1,108 @@
+/* Los colores los puede cambiar ~/.config/menta/colores.css (ver theme.rs) */
+@define-color base #0f1613;
+@define-color panel #18211d;
+@define-color borde #2b3a33;
+@define-color texto #e3f2ea;
+@define-color tenue #84968d;
+@define-color acento #8fe3bd;
+@define-color acento2 #c3b1f5;
+@define-color rojo #f28b94;
+
+/* El tema de GTK anima cada cambio: con el reloj eran 30 dibujos por segundo */
+* { transition: none; }
+
+window {
+    background: alpha(@base, 0.82);
+    color: @texto;
+    font-family: "JetBrainsMono Nerd Font", monospace;
+    font-size: 13px;
+}
+
+/* Tres islas, como la barra del escritorio */
+.isla {
+    background: alpha(@base, 0.92);
+    border: 1px solid alpha(@borde, 0.8);
+    border-radius: 17px;
+}
+
+button {
+    background: none;
+    color: @texto;
+    border: none;
+    box-shadow: none;
+    text-shadow: none;
+    outline: none;
+    border-radius: 12px;
+    min-height: 0;
+    min-width: 0;
+    padding: 7px 11px;
+}
+button:hover { background: @panel; }
+button:focus-visible { box-shadow: inset 0 0 0 2px @acento; }
+
+/* Barra lateral */
+.logo { font-family: "URW Gothic", sans-serif; font-size: 23px; color: @acento; }
+.caratula { border-radius: 12px; background: @panel; }
+.calavera { font-size: 5px; line-height: 1.05; color: @acento; }
+.seccion { padding: 9px 12px; }
+.seccion.abierta { background: @acento; color: @base; font-weight: bold; }
+.cuenta { font-size: 11px; opacity: 0.7; }
+
+/* Contenido */
+.titulo { font-family: "URW Gothic", sans-serif; font-size: 27px; }
+.detalle { color: @tenue; font-size: 12px; }
+entry {
+    background: @panel;
+    color: @texto;
+    caret-color: @acento;
+    border: 1px solid transparent;
+    outline: none;
+    box-shadow: none;
+    border-radius: 12px;
+    min-height: 0;
+    padding: 7px 11px;
+}
+entry:focus-within { border-color: @acento; }
+entry > text > placeholder { color: @tenue; }
+entry selection { background: @acento; color: @base; }
+.caos { background: @acento2; color: @base; font-weight: bold; }
+.caos:hover { background: shade(@acento2, 1.1); }
+.genero { background: @panel; padding: 7px 14px; }
+.genero:hover { background: @borde; color: @acento; }
+.grande { font-size: 8px; line-height: 1.05; }
+
+listview { background: none; color: @texto; }
+listview > row { background: none; color: @texto; border-radius: 12px; padding: 0; outline: none; }
+listview > row:hover { background: alpha(@panel, 0.8); }
+listview > row:selected { background: @panel; color: @texto; }
+listview:focus-within > row:focus-visible { box-shadow: inset 0 0 0 1px @acento; }
+.fila { padding: 7px 10px; }
+.cancion { font-weight: bold; }
+.fila.suena .cancion, .marca { color: @acento; }
+.fila button { padding: 5px 9px; color: @tenue; }
+.fila button:hover { background: @borde; color: @texto; }
+.corazon { font-size: 16px; }
+.corazon.puesto { color: @rojo; }
+
+scrollbar, scrollbar trough { background: none; border: none; }
+scrollbar slider { background: @borde; border: none; border-radius: 9px; min-width: 5px; }
+scrollbar slider:hover { background: @tenue; }
+
+/* Reproductor */
+.tocar { background: @acento; color: @base; border-radius: 99px; padding: 10px; }
+.tocar:hover { background: shade(@acento, 1.1); }
+scale { padding: 8px 0; outline: none; }
+scale trough { background: @borde; border: none; outline: none; border-radius: 9px; min-height: 5px; }
+scale highlight { background: @acento; border: none; border-radius: 9px; min-height: 5px; min-width: 6px; }
+scale slider {
+    background: @texto;
+    border: none;
+    box-shadow: none;
+    border-radius: 99px;
+    min-width: 11px;
+    min-height: 11px;
+    margin: -3px;
+}
+button:disabled, scale:disabled { opacity: 0.4; }
+
+.aviso { background: @panel; border: 1px solid @borde; border-radius: 12px; padding: 9px 15px; }

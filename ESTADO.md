@@ -5,8 +5,9 @@
 
 ## Dónde estamos
 
-- **Rama `nativa`:** reescritura en Rust según `PLAN.md`. Hechos el sonido y la terminal
-  (pendiente del visto bueno); después sigue Last.fm.
+- **Rama `nativa`:** reescritura en Rust según `PLAN.md`. Hechos el sonido,
+  la terminal (aprobada) y la ventana «Hierbabuena» (pendiente del visto bueno);
+  después sigue Last.fm.
   La rama y la etiqueta `v0.7.1` están solo en local, sin subir.
 
 Lo que sigue describe la versión web (rama `main`):

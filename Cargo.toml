@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/menta-core", "crates/menta"]
+members = ["crates/menta-core", "crates/menta", "crates/menta-gtk"]
+# La ventana necesita GTK4: se compila aparte con `-p menta-gtk`.
+default-members = ["crates/menta-core", "crates/menta"]
 exclude = ["src-tauri"]
 
 [workspace.package]

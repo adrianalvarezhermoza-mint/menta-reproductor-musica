@@ -11,7 +11,9 @@ use ratatui::{
     widgets::{Cell, Paragraph, Row, Table},
 };
 
-use crate::app::{App, LocalState, TABS, Tab};
+use menta_core::session::{LocalState, TABS, Tab};
+
+use crate::app::App;
 
 const MINT: Color = Color::Green;
 const DIM: Color = Color::DarkGray;
@@ -63,8 +65,12 @@ fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut x = area.x + logo.len() as u16 + 1;
     for (i, (tab, name)) in TABS.iter().enumerate() {
         let count = match tab {
-            Tab::Queue if !app.queue.is_empty() => format!(" ({})", app.queue.len()),
-            Tab::Likes if !app.likes.is_empty() => format!(" ({})", app.likes.len()),
+            Tab::Queue if !app.session.queue.is_empty() => {
+                format!(" ({})", app.session.queue.len())
+            }
+            Tab::Likes if !app.session.likes.is_empty() => {
+                format!(" ({})", app.session.likes.len())
+            }
             _ => String::new(),
         };
         let style = if *tab == app.tab {
@@ -86,20 +92,20 @@ fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_body(frame: &mut Frame, app: &mut App, area: Rect) {
     let tracks = app.visible();
-    if tracks.is_empty() || (app.is_searching && app.tab == Tab::Discover) {
+    if tracks.is_empty() || (app.session.is_searching && app.tab == Tab::Discover) {
         app.areas.rows = Rect::default();
         return draw_empty(frame, app, area);
     }
 
     let mut state = app.tables[app.tab as usize];
-    let playing = app.playing().map(|t| t.id.as_str());
+    let playing = app.session.playing().map(|t| t.id.as_str());
     let rows: Vec<Row> = tracks
         .iter()
         .enumerate()
         .map(|(i, t)| {
             // En la cola puede haber repetidas: manda la posición.
             let is_playing = match app.tab {
-                Tab::Queue => app.current == Some(i),
+                Tab::Queue => app.session.current == Some(i),
                 _ => playing == Some(t.id.as_str()),
             };
             let plays = if t.is_local() {
@@ -116,7 +122,12 @@ fn draw_body(frame: &mut Frame, app: &mut App, area: Rect) {
                 Cell::from(if is_playing { "▶" } else { "" }).fg(MINT),
                 Cell::from(t.artist.as_str()),
                 Cell::from(t.title.as_str()),
-                Cell::from(if app.liked.contains(&t.id) { "<3" } else { "" }).fg(LIKE),
+                Cell::from(if app.session.liked.contains(&t.id) {
+                    "<3"
+                } else {
+                    ""
+                })
+                .fg(LIKE),
                 Cell::from(Line::from(length).right_aligned()).fg(DIM),
                 Cell::from(Line::from(plays).right_aligned()).fg(DIM),
             ]);
@@ -156,12 +167,14 @@ fn draw_body(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_empty(frame: &mut Frame, app: &App, area: Rect) {
     let message = match app.tab {
-        Tab::Discover if app.is_searching => format!("Buscando rarezas de «{}»…", app.genre),
+        Tab::Discover if app.session.is_searching => {
+            format!("Buscando rarezas de «{}»…", app.session.genre)
+        }
         Tab::Discover => "Pulsa / y escribe un género, o c para el Botón del Caos".into(),
         Tab::Queue => "La cola está vacía. Pulsa Intro o a sobre una canción".into(),
         Tab::Likes => "Pulsa m para guardar aquí la canción que suena".into(),
-        Tab::Local if app.local_state != LocalState::Ready => "Leyendo tu música…".into(),
-        Tab::Local if !app.local_filter.is_empty() => {
+        Tab::Local if app.session.local_state != LocalState::Ready => "Leyendo tu música…".into(),
+        Tab::Local if !app.session.local_filter.is_empty() => {
             "Ninguna coincide. Esc quita el filtro".into()
         }
         Tab::Local => "No hay canciones en tu carpeta Música".into(),
@@ -187,28 +200,32 @@ fn draw_empty(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_song(frame: &mut Frame, app: &App, area: Rect) {
-    let Some(track) = app.playing() else {
+    let Some(track) = app.session.playing() else {
         frame.render_widget(" Nada sonando".fg(DIM), area);
         return;
     };
     let mut line = vec![
-        Span::from(if app.is_paused { " Pausa  " } else { " ▶ " })
-            .fg(MINT)
-            .bold(),
+        Span::from(if app.session.is_paused {
+            " Pausa  "
+        } else {
+            " ▶ "
+        })
+        .fg(MINT)
+        .bold(),
         Span::from(track.title.as_str()).bold(),
     ];
     if !track.artist.is_empty() {
         line.push(Span::from(format!(" — {}", track.artist)));
     }
-    if app.liked.contains(&track.id) {
+    if app.session.liked.contains(&track.id) {
         line.push(Span::from("  <3").fg(LIKE));
     }
     frame.render_widget(Line::from(line), area);
 }
 
 fn draw_progress(frame: &mut Frame, app: &mut App, area: Rect) {
-    let total = if app.playing().is_some() {
-        app.duration as u32
+    let total = if app.session.playing().is_some() {
+        app.session.duration as u32
     } else {
         0
     };
@@ -222,13 +239,13 @@ fn draw_progress(frame: &mut Frame, app: &mut App, area: Rect) {
     app.areas.progress = if total > 0 { bar } else { Rect::default() };
 
     let part = if total > 0 {
-        (app.position / f64::from(total)).clamp(0.0, 1.0)
+        (app.session.position / f64::from(total)).clamp(0.0, 1.0)
     } else {
         0.0
     };
     let filled = (f64::from(bar.width) * part).round() as usize;
     frame.render_widget(
-        Line::from(format!("{} ", clock(app.position as u32))).right_aligned(),
+        Line::from(format!("{} ", clock(app.session.position as u32))).right_aligned(),
         now,
     );
     frame.render_widget(
@@ -240,7 +257,7 @@ fn draw_progress(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     frame.render_widget(format!(" {}", clock(total)), end);
     frame.render_widget(
-        Line::from(format!("Vol {:.0} ", app.volume))
+        Line::from(format!("Vol {:.0} ", app.session.volume))
             .right_aligned()
             .fg(DIM),
         volume,
@@ -260,7 +277,7 @@ fn draw_notice(frame: &mut Frame, app: &App, area: Rect) {
             frame.set_cursor_position((x, area.y));
             line
         }
-        None => Line::from(format!(" {}", app.notice)).fg(Color::Yellow),
+        None => Line::from(format!(" {}", app.session.notice)).fg(Color::Yellow),
     };
     frame.render_widget(line, area);
 }
@@ -324,16 +341,16 @@ mod tests {
 
     #[test]
     fn only_uses_symbols_the_text_console_has() {
-        let (mut app, _rx) = app();
-        app.discover = vec![track("a", "A")];
-        app.queue = vec![track("a", "A")];
-        app.liked.insert("a".into());
-        app.current = Some(0);
-        app.position = 100.0;
+        let mut app = app();
+        app.session.discover = vec![track("a", "A")];
+        app.session.queue = vec![track("a", "A")];
+        app.session.liked.insert("a".into());
+        app.session.current = Some(0);
+        app.session.position = 100.0;
         for (tab, _) in TABS {
             app.tab = tab;
             for searching in [false, true] {
-                app.is_searching = searching;
+                app.session.is_searching = searching;
                 for c in screen(&mut app, 120, 50).chars() {
                     assert!(
                         (c as u32) < 0x100 || CONSOLE.contains(c),
@@ -346,10 +363,10 @@ mod tests {
 
     #[test]
     fn everything_fits_in_80_columns() {
-        let (mut app, _rx) = app();
-        app.discover = vec![track("a", "Una canción")];
-        app.queue = vec![track("a", "Una canción")];
-        app.current = Some(0);
+        let mut app = app();
+        app.session.discover = vec![track("a", "Una canción")];
+        app.session.queue = vec![track("a", "Una canción")];
+        app.session.current = Some(0);
         let screen = screen(&mut app, 80, 24);
         for text in [
             "Mi música",
@@ -365,8 +382,8 @@ mod tests {
 
     #[test]
     fn survives_a_tiny_window() {
-        let (mut app, _rx) = app();
-        app.discover = vec![track("a", "A")];
+        let mut app = app();
+        app.session.discover = vec![track("a", "A")];
         for (width, height) in [(1, 1), (10, 5), (30, 9)] {
             screen(&mut app, width, height);
         }
