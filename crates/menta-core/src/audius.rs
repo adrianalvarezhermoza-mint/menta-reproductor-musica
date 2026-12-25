@@ -3,7 +3,7 @@ use std::{thread, time::Duration};
 
 use serde::Deserialize;
 
-use crate::Track;
+use crate::{Track, track::clean};
 
 const API: &str = "https://api.audius.co/v1";
 const PAGE: usize = 100;
@@ -39,17 +39,6 @@ struct ApiUser {
     name: Option<String>,
 }
 
-/// Los textos los escribe cualquiera: se quitan los caracteres de control para
-/// que un título no pueda mandar órdenes a la terminal.
-fn clean(text: Option<String>) -> String {
-    let text = text.unwrap_or_default();
-    let safe: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    safe.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 impl From<ApiTrack> for Track {
     fn from(t: ApiTrack) -> Self {
         let tags = t.tags.unwrap_or_default();
@@ -71,14 +60,14 @@ impl From<ApiTrack> for Track {
                 .map(|s| s.trim().to_lowercase())
                 .filter(|s| !s.is_empty())
                 .collect(),
-            title: clean(t.title),
-            artist: clean(t.user.and_then(|u| u.name)),
+            title: clean(&t.title.unwrap_or_default()),
+            artist: clean(&t.user.and_then(|u| u.name).unwrap_or_default()),
             duration_secs: t.duration.unwrap_or(0),
             plays: t.play_count.unwrap_or(0),
             approvals: t.favorite_count.unwrap_or(0) + t.repost_count.unwrap_or(0),
             // Dirección estable: redirige a una firmada, que sí caduca.
             stream_url: format!("{API}/tracks/{}/stream", t.id),
-            id: t.id,
+            id: format!("audius:{}", t.id),
         }
     }
 }
@@ -149,6 +138,7 @@ mod tests {
             "remix_of":null,"user":{"name":"c152","otra_cosa":1}}]}"#;
         let t = &parse(json).unwrap()[0];
         assert_eq!(t.artist, "c152");
+        assert_eq!(t.id, "audius:g6gJq");
         assert_eq!(t.approvals, 60);
         assert_eq!(t.tags, ["electronic", "vaporwave", "retrowave"]);
         assert!(t.is_playable && !t.is_remix && !t.is_ai);
@@ -172,14 +162,6 @@ mod tests {
         };
         assert!(!remix("[]"));
         assert!(remix(r#"[{"parent_track_id":"x"}]"#));
-    }
-
-    #[test]
-    fn strips_terminal_escapes_from_titles() {
-        assert_eq!(
-            clean(Some("hola\u{1b}[2J\n mundo".into())),
-            "hola [2J mundo"
-        );
     }
 
     #[test]

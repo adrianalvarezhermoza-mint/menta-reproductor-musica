@@ -5,8 +5,8 @@
 
 ## Dónde estamos
 
-- **Rama `nativa`:** reescritura en Rust según `PLAN.md`. Paso 1 hecho (Audius +
-  filtros + `mpv`); sigue el paso 2 (Last.fm, SQLite y Cápsula Anónima).
+- **Rama `nativa`:** reescritura en Rust según `PLAN.md`. Hechos el sonido y la terminal
+  (pendiente del visto bueno); después sigue Last.fm.
   La rama y la etiqueta `v0.7.1` están solo en local, sin subir.
 
 Lo que sigue describe la versión web (rama `main`):

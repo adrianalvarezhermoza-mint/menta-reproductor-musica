@@ -3,6 +3,8 @@ use std::collections::HashSet;
 
 use crate::Track;
 
+/// A partir de aquí ya no es «poco conocida» (en Audius).
+pub const MAX_PLAYS: u64 = 1000;
 const MIN_SECS: u32 = 90;
 const MAX_SECS: u32 = 15 * 60;
 /// Palabras que delatan una versión de otra canción.
@@ -63,13 +65,19 @@ fn score(t: &Track, genre: &str) -> f64 {
     rarity + liked + same_genre
 }
 
-/// De una búsqueda en bruto, las `n` mejores rarezas con menos de `max_plays`
-/// reproducciones y una sola canción por artista.
-pub fn select(tracks: Vec<Track>, genre: &str, max_plays: u64, n: usize) -> Vec<Track> {
+/// De una búsqueda en bruto, las `n` mejores rarezas: menos de `max_plays`
+/// reproducciones, que no estén en `known` y una sola por artista.
+pub fn select(
+    tracks: Vec<Track>,
+    genre: &str,
+    max_plays: u64,
+    n: usize,
+    known: &HashSet<String>,
+) -> Vec<Track> {
     let genre = genre.trim().to_lowercase();
     let mut good: Vec<Track> = tracks
         .into_iter()
-        .filter(|t| is_worthy(t) && t.plays < max_plays)
+        .filter(|t| is_worthy(t) && t.plays < max_plays && !known.contains(&t.id))
         .collect();
     good.sort_by(|a, b| score(b, &genre).total_cmp(&score(a, &genre)));
 
@@ -82,6 +90,23 @@ pub fn select(tracks: Vec<Track>, genre: &str, max_plays: u64, n: usize) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn select(tracks: Vec<Track>, genre: &str, max_plays: u64, n: usize) -> Vec<Track> {
+        super::select(tracks, genre, max_plays, n, &HashSet::new())
+    }
+
+    #[test]
+    fn never_repeats_what_you_know() {
+        let known = HashSet::from(["a".to_string()]);
+        let list = super::select(
+            vec![track("a", 1, 1), track("b", 9, 1)],
+            "x",
+            1000,
+            9,
+            &known,
+        );
+        assert_eq!(ids(&list), ["b"]);
+    }
 
     fn track(id: &str, plays: u64, approvals: u64) -> Track {
         Track {

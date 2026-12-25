@@ -3,17 +3,18 @@
 Menta pasa de aplicación web (React + Tauri) a programa nativo en Rust. Este es el
 plan vigente; `plan_nuevo.md` queda como cuaderno de ideas.
 
-**Estado:** paso 1 de 7 terminado (2026-12-24), en la rama `nativa`.
+**Estado:** pasos 1 y 2 de 7 hechos (2026-12-24), en la rama `nativa`. La terminal
+espera el visto bueno antes de seguir.
 La última versión web es la etiqueta `v0.7.1`.
 
 ## Objetivo
 
 Descubrir música poco conocida gastando lo mínimo, sin ningún navegador dentro.
 
-| | Menta 0.7.1 | Meta | Medido en el paso 1 |
+| | Menta 0.7.1 | Meta | Terminal, medido |
 |---|---|---|---|
-| RAM | ~470 MB en reposo | < 120 MB sonando (terminal) | 84 MB (Menta 8 + mpv 76) |
-| CPU al reproducir | 50-65 % de un núcleo | < 5 % de un núcleo | 1,6 % |
+| RAM | ~470 MB en reposo | < 120 MB sonando (terminal) | 98 MB (Menta 12 + mpv 86) |
+| CPU al reproducir | 50-65 % de un núcleo | < 5 % de un núcleo | 2,5 % |
 
 Medición: 25 s de una canción de Audius, compilación optimizada, sin salida de
 sonido (`--sin-sonido`). La RAM es la residente (RSS).
@@ -24,14 +25,21 @@ sonido (`--sin-sonido`). La RAM es la residente (RSS).
 - Reproduce también la música local de `~/Música`.
 - No reproduce Deezer, SoundCloud ni YouTube. Para una canción comercial concreta,
   abre la búsqueda en el navegador del sistema.
-- No tiene cuentas ni servidor propio: ♥, historial y claves se quedan en el equipo.
+- No tiene cuentas ni servidor: ♥, historial y claves se quedan en el equipo.
+
+## Dónde se usa
+
+| | Escritorio ASCII | Sway |
+|---|---|---|
+| `menta` (terminal) | Sí | Sí |
+| `menta-gtk` (ventana) | No | Sí |
 
 ## Servicios
 
 | Servicio | Para qué | Clave | Paso |
 |---|---|---|---|
 | Audius | Canciones de artistas independientes | No | 1 (hecho) |
-| Last.fm | Géneros y artistas afines | Gratuita, del usuario | 2 |
+| Last.fm | Géneros y artistas afines | Gratuita, del usuario | 3 |
 | Internet Archive | Sellos independientes (*netlabels*) | No | 4 |
 | Radio Browser | Estaciones en directo | No | 4 |
 | Jamendo | Música Creative Commons | Gratuita, uso no comercial | 4 |
@@ -53,11 +61,14 @@ sonido (`--sin-sonido`). La RAM es la residente (RSS).
 | Pieza | Elección | Motivo |
 |---|---|---|
 | `crates/menta-core` | Librería: servicios, filtros, cola, datos | Un solo motor para las dos interfaces |
-| `crates/menta` | Terminal, con `ratatui` desde el paso 3 | Escritorio ASCII |
+| `crates/menta` | Terminal, con `ratatui` | Escritorio ASCII y Sway |
 | `crates/menta-gtk` | Ventana GTK4 (paso 5) | Sway |
 | Audio | Un proceso `mpv`, por un socket heredado | Ligero; si Menta se cierra, `mpv` también |
 | Red | `ureq` y pocos hilos | Sin motor asíncrono: menos memoria |
-| Datos | SQLite (`rusqlite`), desde el paso 2 | ♥, historial y caché compartidos |
+| Datos | SQLite (`rusqlite`) | ♥ e historial compartidos |
+
+La terminal usa solo los símbolos de la letra de la consola (Lat15-Fixed16: sin ♥
+ni ♪, por eso `<3`) y los 16 colores de la paleta activa. Una prueba lo vigila.
 
 Reglas de consumo: nada de sondeos (los hilos duermen hasta que pasa algo),
 redibujar solo con cambios y búfer de `mpv` limitado a 4 MB.
@@ -74,14 +85,17 @@ pedido. Máximo una canción por artista.
 **Aprendido con datos reales:** en Audius abundan canciones con más ♥ que
 reproducciones, señal de votos inflados. Esos ♥ no puntúan.
 
-**Falta:** descartar lo ya escuchado y los artistas conocidos (paso 2), y decidir
+**También se descarta** lo ya escuchado (10 s o más) y lo que tiene ♥.
+
+**Falta:** descartar los artistas conocidos (paso 3), y decidir
 qué hacer cuando los ♥ casi igualan a las reproducciones.
 
 ## Pasos
 
 - [x] **1. Sonido.** `menta GÉNERO` busca en Audius, filtra y reproduce.
-- [ ] **2. Cerebro.** Last.fm, SQLite, historial y Cápsula Anónima.
-- [ ] **3. Terminal.** Listas, cola, ♥ y música local con `ratatui`.
+- [x] **2. Terminal.** Búsqueda, Botón del Caos, cola, ♥, historial y música local.
+      *Pendiente del visto bueno.*
+- [ ] **3. Cerebro.** Last.fm: tus géneros, artistas afines y Cápsula Anónima.
 - [ ] **4. Más fuentes.** Internet Archive, Radio Browser y Jamendo.
 - [ ] **5. Ventana.** GTK4, midiendo su RAM desde el primer día.
 - [ ] **6. Extras.** Letras, temas y el resto de secciones.
@@ -92,8 +106,6 @@ medición de RAM y CPU sigue dentro de la meta.
 
 ## Por decidir
 
-- **Alojamiento.** La aplicación no lo necesita. Falta concretar qué se quiere
-  alojar: descargas, una página de presentación o una versión web.
 - **Condiciones de uso** de cada servicio: revisarlas antes de publicar la 1.0.
 
 ## Probarlo
@@ -102,6 +114,7 @@ Requisitos: Rust y `mpv`.
 
 ```sh
 cargo test --workspace
-cargo run --release -p menta -- vaporwave
-cargo run --release -p menta -- --lista --max 200 italo disco
+cargo build --release
+install -m755 target/release/menta ~/.local/bin/menta
+menta                  # o: menta vaporwave
 ```

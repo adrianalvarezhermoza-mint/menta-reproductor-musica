@@ -7,3 +7,4 @@ license.workspace = true
 
 [dependencies]
 menta-core = { path = "../menta-core" }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }

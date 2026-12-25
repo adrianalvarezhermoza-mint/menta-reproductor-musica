@@ -1,164 +1,146 @@
-//! Paso 1: busca un género en Audius y reproduce sus rarezas.
-use std::{env, io, process::ExitCode, sync::mpsc, thread};
+//! Menta en la terminal.
+mod app;
+mod ui;
 
-use menta_core::{
-    Track, audius, filters,
-    player::{Event, Player},
+use std::{
+    env,
+    io::{self, stdout},
+    process::ExitCode,
+    sync::mpsc::{self, RecvTimeoutError, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+use app::{App, Message};
+use menta_core::{audius, filters, store::Store};
+use ratatui::{
+    DefaultTerminal,
+    crossterm::{
+        event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind},
+        execute,
+    },
 };
 
 const USAGE: &str = "\
-Uso: menta [opciones] GÉNERO
+Uso: menta [opciones] [GÉNERO]
 
-  menta vaporwave
-  menta --max 200 italo disco
+  menta                abre Menta
+  menta vaporwave      la abre buscando ese género y lo reproduce
+  menta --lista dub    solo escribe las canciones, sin abrirla
 
 Opciones:
-  --lista        muestra las canciones sin reproducirlas
-  --max N        máximo de reproducciones para ser «poco conocida» (1000)
-  -n N           cuántas canciones (12)
-  --sin-sonido   reproduce sin usar la tarjeta de sonido (para medir)
+  --sin-sonido   no usa la tarjeta de sonido (para medir)";
 
-Mientras suena, escribe y pulsa Intro:
-  (nada) siguiente · p pausa · q salir";
+const TICK: Duration = Duration::from_secs(1);
 
 #[derive(Debug, PartialEq)]
 struct Options {
     genre: String,
-    max_plays: u64,
-    count: usize,
     list_only: bool,
     silent: bool,
 }
 
 /// `Ok(None)` si solo se pide la ayuda.
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
-    let mut o = Options {
-        genre: String::new(),
-        max_plays: 1000,
-        count: 12,
-        list_only: false,
-        silent: false,
-    };
-    let mut words = Vec::new();
-    let mut args = args;
-    while let Some(arg) = args.next() {
-        let mut number = || {
-            args.next()
-                .and_then(|v| v.parse::<u32>().ok())
-                .ok_or(format!("{arg} necesita un número"))
-        };
+    let (mut list_only, mut silent, mut words) = (false, false, Vec::new());
+    for arg in args {
         match arg.as_str() {
             "-h" | "--help" | "--ayuda" => return Ok(None),
-            "--lista" => o.list_only = true,
-            "--sin-sonido" => o.silent = true,
-            "--max" => o.max_plays = number()?.into(),
-            "-n" => o.count = number()? as usize,
+            "--lista" => list_only = true,
+            "--sin-sonido" => silent = true,
             _ if arg.starts_with('-') => return Err(format!("opción desconocida: {arg}")),
             _ => words.push(arg),
         }
     }
-    o.genre = words.join(" ");
-    if o.genre.trim().is_empty() {
-        Err("falta el género".into())
-    } else {
-        Ok(Some(o))
+    let genre = words.join(" ").trim().to_string();
+    if list_only && genre.is_empty() {
+        return Err("--lista necesita un género".into());
+    }
+    Ok(Some(Options {
+        genre,
+        list_only,
+        silent,
+    }))
+}
+
+fn list(genre: &str, store: &Store) -> Result<(), String> {
+    let known = store.known().map_err(|e| e.to_string())?;
+    for t in filters::select(
+        audius::search(genre)?,
+        genre,
+        filters::MAX_PLAYS,
+        30,
+        &known,
+    ) {
+        println!("{} — {}  [{} escuchas]", t.artist, t.title, t.plays);
+    }
+    Ok(())
+}
+
+/// Lee teclado y ratón en su propio hilo, dormido hasta que pasa algo.
+fn read_input(tx: Sender<Message>) {
+    while let Ok(event) = event::read() {
+        let message = match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => Message::Key(key),
+            Event::Mouse(mouse) => Message::Mouse(mouse),
+            Event::Resize(..) => Message::Redraw,
+            _ => continue,
+        };
+        if tx.send(message).is_err() {
+            break;
+        }
     }
 }
 
-fn describe(i: usize, t: &Track) -> String {
-    format!(
-        "{:>2}. {} — {}  [{}:{:02} · {} reprod. · {} ♥]",
-        i + 1,
-        t.artist,
-        t.title,
-        t.duration_secs / 60,
-        t.duration_secs % 60,
-        t.plays,
-        t.approvals
-    )
-}
-
-enum Message {
-    Player(Event),
-    Finished,
-    Key(String),
-}
-
-fn play(tracks: &[Track], silent: bool) -> io::Result<()> {
-    let (mut player, events) = Player::start(silent)?;
-    for t in tracks {
-        player.enqueue(t)?;
-    }
-
+fn run(terminal: &mut DefaultTerminal, options: Options, store: Store) -> io::Result<()> {
     let (tx, rx) = mpsc::channel();
-    let keys = tx.clone();
-    thread::spawn(move || {
-        for event in events {
-            let _ = tx.send(Message::Player(event));
-        }
-        let _ = tx.send(Message::Finished);
-    });
-    thread::spawn(move || {
-        for line in io::stdin().lines().map_while(Result::ok) {
-            let _ = keys.send(Message::Key(line));
-        }
-    });
+    let mut app = App::new(store, tx.clone(), options.silent);
+    thread::spawn(move || read_input(tx));
+    if !options.genre.is_empty() {
+        app.search(options.genre, true);
+    }
 
-    let mut paused = false;
-    for message in rx {
+    let mut next_tick = Instant::now() + TICK;
+    while !app.should_quit {
+        terminal.draw(|frame| ui::draw(frame, &mut app))?;
+        // Sin música sonando no hay reloj: Menta duerme del todo.
+        let message = if app.is_playing() {
+            rx.recv_timeout(next_tick.saturating_duration_since(Instant::now()))
+        } else {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
         match message {
-            Message::Player(Event::Started(i)) => {
-                if let Some(t) = tracks.get(i) {
-                    println!("♪ {}", describe(i, t));
-                }
+            Ok(message) => app.handle(message),
+            Err(RecvTimeoutError::Timeout) => {
+                app.tick();
+                next_tick = Instant::now() + TICK;
             }
-            Message::Player(Event::Paused(now)) => {
-                if now != paused {
-                    println!("{}", if now { "‖ pausa" } else { "▶ sigue" });
-                }
-                paused = now;
-            }
-            Message::Player(Event::Failed) => {
-                println!("✗ no se pudo reproducir; paso a la siguiente")
-            }
-            Message::Finished => break,
-            // Si mpv se está cerrando, el envío falla y llega `Finished`.
-            Message::Key(key) => match key.trim() {
-                "" => drop(player.skip()),
-                "p" => drop(player.toggle_pause()),
-                "q" => break,
-                _ => println!("Intro: siguiente · p: pausa · q: salir"),
-            },
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        // Lo que haya llegado junto se dibuja de una vez.
+        while let Ok(message) = rx.try_recv() {
+            app.handle(message);
         }
     }
     Ok(())
 }
 
-fn run(o: Options) -> Result<(), String> {
-    println!("Buscando rarezas de «{}»…", o.genre);
-    let tracks = filters::select(audius::search(&o.genre)?, &o.genre, o.max_plays, o.count);
-    if tracks.is_empty() {
-        return Err("nada con esos filtros; prueba otro género o sube --max".into());
+fn start(options: Options) -> Result<(), String> {
+    let store = Store::open()?;
+    if options.list_only {
+        return list(&options.genre, &store);
     }
-    if o.list_only {
-        for (i, t) in tracks.iter().enumerate() {
-            println!("{}", describe(i, t));
-        }
-        return Ok(());
-    }
-    println!(
-        "{} canciones. Intro: siguiente · p: pausa · q: salir",
-        tracks.len()
-    );
-    play(&tracks, o.silent).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => "falta mpv: sudo apt install mpv".into(),
-        _ => format!("fallo de mpv: {e}"),
-    })
+    let mut terminal = ratatui::init();
+    let _ = execute!(stdout(), EnableMouseCapture);
+    let result = run(&mut terminal, options, store);
+    let _ = execute!(stdout(), DisableMouseCapture);
+    ratatui::restore();
+    result.map_err(|e| e.to_string())
 }
 
 fn main() -> ExitCode {
     let result = match parse_args(env::args().skip(1)) {
-        Ok(Some(options)) => run(options),
+        Ok(Some(options)) => start(options),
         Ok(None) => {
             println!("{USAGE}");
             Ok(())
@@ -184,17 +166,17 @@ mod tests {
 
     #[test]
     fn genre_can_have_several_words() {
-        let o = args("--max 200 italo disco -n 5 --lista").unwrap().unwrap();
+        let o = args("--lista italo disco").unwrap().unwrap();
         assert_eq!(
-            (o.genre.as_str(), o.max_plays, o.count, o.list_only),
-            ("italo disco", 200, 5, true)
+            (o.genre.as_str(), o.list_only, o.silent),
+            ("italo disco", true, false)
         );
+        assert_eq!(args("").unwrap().unwrap().genre, "");
     }
 
     #[test]
     fn rejects_bad_input() {
-        assert!(args("").is_err());
-        assert!(args("--max muchas jazz").is_err());
+        assert!(args("--lista").is_err());
         assert!(args("--nada jazz").is_err());
         assert_eq!(args("--ayuda"), Ok(None));
     }
