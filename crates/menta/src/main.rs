@@ -4,7 +4,7 @@ mod ui;
 
 use std::{
     env,
-    io::{self, stdout},
+    io::{self, Write, stdout},
     process::ExitCode,
     sync::mpsc::{self, RecvTimeoutError, Sender},
     thread,
@@ -72,7 +72,18 @@ fn list(genre: &str, store: &Store) -> Result<(), String> {
         30,
         &known,
     ) {
-        println!("{} — {}  [{} escuchas]", t.artist, t.title, t.plays);
+        // Falla si quien lee se va antes (`| head`): no es un error.
+        if writeln!(
+            stdout(),
+            "{} — {}  [{} escuchas]",
+            t.artist,
+            t.title,
+            t.plays
+        )
+        .is_err()
+        {
+            break;
+        }
     }
     Ok(())
 }
