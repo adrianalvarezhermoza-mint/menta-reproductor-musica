@@ -13,7 +13,7 @@ use std::{
 
 use app::{App, Message};
 use menta_core::{
-    audius, filters, lyrics,
+    Track, audius, filters, lyrics,
     session::{Session, Update},
     store::Store,
 };
@@ -31,7 +31,7 @@ Uso: menta [opciones] [GÉNERO]
   menta                abre Menta
   menta vaporwave      la abre buscando ese género y lo reproduce
   menta --lista dub    solo escribe las canciones, sin abrirla
-  menta --letra ARTISTA TÍTULO SEGUNDOS
+  menta --letra ARTISTA TÍTULO SEGUNDOS [ARCHIVO O DIRECCIÓN]
                        escribe la letra sincronizada (la usa la isla)
 
 Opciones:
@@ -159,13 +159,23 @@ fn start(options: Options) -> Result<(), String> {
 
 /// Para la isla de Waybar: sin letra sincronizada, no escribe nada y falla.
 fn print_lyrics(args: &[String]) -> ExitCode {
-    let [artist, title, seconds] = args else {
-        eprintln!("menta: uso: menta --letra ARTISTA TÍTULO SEGUNDOS");
-        return ExitCode::FAILURE;
+    let (artist, title, seconds, source) = match args {
+        [artist, title, seconds] => (artist, title, seconds, ""),
+        [artist, title, seconds, source] => (artist, title, seconds, source.as_str()),
+        _ => {
+            eprintln!("menta: uso: menta --letra ARTISTA TÍTULO SEGUNDOS [ARCHIVO O DIRECCIÓN]");
+            return ExitCode::FAILURE;
+        }
     };
-    match lyrics::find(artist, title, seconds.parse().unwrap_or(0.0)) {
+    let track = Track {
+        artist: artist.clone(),
+        title: title.clone(),
+        duration_secs: seconds.parse().unwrap_or(0),
+        ..Track::from_source(source)
+    };
+    match lyrics::find_for(&track) {
         Ok(Some(found)) if !found.synced.is_empty() => {
-            let _ = writeln!(stdout(), "{}", found.synced);
+            let _ = write!(stdout(), "{}", found.to_lrc());
             ExitCode::SUCCESS
         }
         Ok(_) => ExitCode::from(2),

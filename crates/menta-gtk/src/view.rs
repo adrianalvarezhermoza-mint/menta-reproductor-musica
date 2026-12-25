@@ -12,26 +12,30 @@ use menta_core::{
     Track, cover,
     player::Event,
     sections::SectionId,
-    session::{Changed, LocalState, Session, Tab, Update},
+    session::{Changed, LocalState, Session, Sort, Tab, Update},
     store::Store,
 };
 
 use crate::{
     backdrop::Backdrop,
     covers::{self, Covers},
-    home::{Action, Home},
+    home::{Act, Action, Home, shuffle_button},
     icon::{self, Icon},
     lyrics::Panel,
+    more::MoreView,
     row::{Row, show_like},
-    theme::{self, Style, Theme},
+    theme::{self, Base, Style, Theme},
     ui::{
-        any_hue, ascii, button, clock, column, hour, label, line, margins, scroller, toggle_class,
+        any_hue, ascii, button, clock, column, hour, label, line, margins, scroller, set_ascii,
+        toggle_class,
     },
 };
 
 const SKULL: &str = include_str!("../../menta/art/calavera.txt");
 const HELLO: &str = include_str!("../assets/hola.txt");
 const LOGO: &[u8] = include_bytes!("../assets/icono.png");
+const ART_LIKES: &str = include_str!("../assets/favoritos.txt");
+const ART_LISTS: &str = include_str!("../assets/lista.txt");
 const GENRES: [&str; 8] = [
     "vaporwave",
     "city pop",
@@ -57,7 +61,14 @@ enum Page {
     Search,
     Library,
     Cyber,
+    More,
 }
+
+const SORTS: [(Sort, &str); 3] = [
+    (Sort::Recent, "Recientes"),
+    (Sort::Title, "Título"),
+    (Sort::Artist, "Artista"),
+];
 
 const NAV: [(Page, &str, &str); 3] = [
     (Page::Home, "Inicio", icon::HOME),
@@ -65,7 +76,7 @@ const NAV: [(Page, &str, &str); 3] = [
     (Page::Library, "Biblioteca", icon::LIBRARY),
 ];
 const SHELVES: [(Tab, &str); 3] = [
-    (Tab::Likes, "Me gusta"),
+    (Tab::Likes, "Favoritos"),
     (Tab::Local, "Mi música"),
     (Tab::Queue, "Cola"),
 ];
@@ -92,6 +103,7 @@ pub struct View {
     is_narrow: Cell<bool>,
     height: Cell<i32>,
     shows_dock: Cell<bool>,
+    is_solid: Cell<bool>,
     notice_timer: RefCell<Option<glib::SourceId>>,
     rows: RefCell<Vec<(gtk::ListItem, Row)>>,
 
@@ -112,20 +124,32 @@ pub struct View {
     dock_cover: gtk::Overlay,
     dock_picture: gtk::Picture,
     dock_source: gtk::Label,
-    themes: gtk::Popover,
     theme_options: Vec<(&'static str, gtk::Button)>,
     personalize: gtk::MenuButton,
     personalize_text: gtk::Label,
     swatch: gtk::Box,
+    surprise: gtk::Button,
+    surprise_text: gtk::Label,
+    surprise_hint: gtk::Label,
+    glass: gtk::Switch,
+    glass_hint: gtk::Label,
     // Contenido
     pages: gtk::Stack,
     home: Home,
+    more: MoreView,
+    kicker: gtk::Label,
+    play_all: gtk::Button,
+    random: gtk::Button,
+    sorts: gtk::Box,
     title: gtk::Label,
     detail: gtk::Label,
     entry: gtk::Entry,
     shelves: gtk::Box,
     body: gtk::Stack,
     skull: gtk::Label,
+    card: gtk::Box,
+    facts: gtk::Label,
+    big_heart: Icon,
     message: gtk::Label,
     genres: gtk::FlowBox,
     items: gio::ListStore,
@@ -189,7 +213,8 @@ impl View {
         let view = Rc::new(View::build(app, session, &slot));
         slot.replace(Rc::downgrade(&view));
         view.connect();
-        view.style.apply(view.theme.get(), None);
+        view.style
+            .apply(view.theme.get(), None, view.is_solid.get());
         if view
             .session
             .borrow()
@@ -228,6 +253,7 @@ impl View {
             .and_then(|t| Theme::parse(&t))
             .unwrap_or(theme::DEFAULT);
 
+        let is_solid = session.setting("transparencia").is_some_and(|v| v == "no");
         let shows_dock = session.setting("caratula").is_none_or(|v| v != "no");
 
         // --- barra lateral
@@ -334,16 +360,26 @@ impl View {
         tastes_box.append(&edit);
 
         let options = column(2);
+        options.set_width_request(256);
+        let caption = label("TEMA", &["rotulo-menor"]);
+        caption.set_margin_bottom(6);
+        options.append(&caption);
         let mut theme_options = Vec::new();
         for (name, text) in [
             ("menta", "Claro Menta"),
             ("oscuro", "Oscuro Premium"),
             ("neon", "Neón Medio"),
-            ("sorpresa", "Sorpresa (otro color)"),
             ("sistema", "Como el escritorio"),
         ] {
+            let content = line(12);
+            let sample = gtk::Box::builder()
+                .css_classes(["muestra", "grande", name])
+                .valign(Align::Center)
+                .build();
+            content.append(&sample);
+            content.append(&label(text, &[]));
             let option = gtk::Button::builder()
-                .child(&label(text, &[]))
+                .child(&content)
                 .css_classes(["opcion"])
                 .focusable(false)
                 .build();
@@ -351,6 +387,33 @@ impl View {
             options.append(&option);
             theme_options.push((name, option));
         }
+        let surprise = button(&Icon::new(icon::SPARK, 16), "", &["sorpresa"], "");
+        surprise.set_margin_top(6);
+        let surprise_text = gtk::Label::new(None);
+        if let Some(content) = surprise.child().and_downcast::<gtk::Box>() {
+            content.append(&surprise_text);
+        }
+        on_click(&surprise, slot, |v| v.choose_theme("sorpresa"));
+        options.append(&surprise);
+        let surprise_hint = label("", &["tenue"]);
+        surprise_hint.set_xalign(0.5);
+        surprise_hint.set_margin_top(6);
+        options.append(&surprise_hint);
+        let glass = gtk::Switch::builder()
+            .active(!is_solid)
+            .valign(Align::Center)
+            .focusable(false)
+            .build();
+        let names = column(1);
+        names.set_hexpand(true);
+        names.append(&label("Transparencia", &["fuerte"]));
+        let glass_hint = label("", &["tenue"]);
+        names.append(&glass_hint);
+        let row = line(12);
+        row.add_css_class("interruptor");
+        row.append(&names);
+        row.append(&glass);
+        options.append(&row);
         let themes = gtk::Popover::builder()
             .child(&options)
             .position(gtk::PositionType::Top)
@@ -391,50 +454,75 @@ impl View {
 
         // --- portada
         let run = slot.clone();
-        let home = Home::new(Rc::new(move |action| {
+        let act: Act = Rc::new(move |action| {
             let view = run.borrow().upgrade();
             if let Some(view) = view {
                 view.home_action(action);
             }
-        }));
+        });
+        let home = Home::new(act.clone());
+        let more = MoreView::new(&act);
 
         // --- Buscar y Biblioteca
+        let kicker = label("Tu Biblioteca", &["acento", "medio"]);
         let (title, detail) = (label("", &["titulo"]), label("", &["tenue"]));
-        let names = column(1);
+        let names = column(2);
         names.set_hexpand(true);
+        names.append(&kicker);
         names.append(&title);
         names.append(&detail);
-        let entry = gtk::Entry::builder()
-            .width_chars(12)
-            .max_width_chars(24)
-            .valign(Align::Center)
-            .build();
-        let random = button(
-            &Icon::new(icon::SHUFFLE, 15),
-            "Aleatoria",
-            &["pildora", "fuerte"],
-            "Reproducir esta lista en aleatorio",
-        );
+        let random = shuffle_button();
+        random.set_valign(Align::End);
         on_click(&random, slot, View::play_list_shuffled);
-        let header = line(9);
-        margins(&header, 22);
-        header.set_margin_bottom(10);
-        header.append(&names);
-        header.append(&entry);
-        header.append(&random);
+        let play_all = button(
+            &Icon::filled(icon::PLAY, 15),
+            "Reproducir",
+            &["principal"],
+            "Reproducir la lista desde el principio",
+        );
+        play_all.set_valign(Align::End);
+        on_click(&play_all, slot, |v| v.act(|s| s.play(v.tab.get(), 0)));
+        let heading = line(9);
+        heading.append(&names);
+        heading.append(&random);
+        heading.append(&play_all);
 
-        let shelves = line(6);
-        shelves.set_margin_start(22);
-        shelves.set_margin_bottom(10);
-        for (tab, name) in SHELVES {
+        let shelves = line(4);
+        for (tab, _) in SHELVES {
             let shelf = gtk::Button::builder()
-                .label(name)
-                .css_classes(["pildora"])
+                .css_classes(["pestana"])
                 .focusable(false)
                 .build();
             on_click(&shelf, slot, move |v| v.open(tab));
             shelves.append(&shelf);
         }
+
+        let entry = gtk::Entry::builder()
+            .valign(Align::Center)
+            .primary_icon_name("system-search-symbolic")
+            .primary_icon_activatable(false)
+            .build();
+        let sorts = line(4);
+        for (sort, name) in SORTS {
+            let button = gtk::Button::builder()
+                .label(name)
+                .css_classes(["orden"])
+                .valign(Align::Center)
+                .focusable(false)
+                .build();
+            on_click(&button, slot, move |v| v.act(|s| s.library_sort = sort));
+            sorts.append(&button);
+        }
+        let tools = line(8);
+        tools.append(&entry);
+        tools.append(&sorts);
+        let header = column(14);
+        margins(&header, 22);
+        header.set_margin_start(32);
+        header.set_margin_bottom(10);
+        header.append(&heading);
+        header.append(&shelves);
+        header.append(&tools);
 
         let items = gio::ListStore::new::<BoxedAnyObject>();
         let selection = gtk::SingleSelection::new(Some(items.clone()));
@@ -447,15 +535,16 @@ impl View {
         let skull = ascii(SKULL, &["calavera"]);
         let message = gtk::Label::builder()
             .wrap(true)
-            .justify(gtk::Justification::Center)
+            .xalign(0.0)
+            .max_width_chars(40)
             .css_classes(["suave"])
             .build();
         let genres = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
-            .max_children_per_line(4)
+            .max_children_per_line(8)
             .column_spacing(6)
             .row_spacing(6)
-            .halign(Align::Center)
+            .halign(Align::Start)
             .build();
         for genre in GENRES {
             let chip = gtk::Button::builder()
@@ -465,11 +554,37 @@ impl View {
             on_click(&chip, slot, move |v| v.search(genre, false));
             genres.append(&chip);
         }
+        let facts = gtk::Label::builder()
+            .css_classes(["ficha"])
+            .xalign(0.0)
+            .use_markup(true)
+            .build();
+        let colors = line(0);
+        for i in 0..7 {
+            let color = gtk::Box::builder()
+                .css_classes(["color", &format!("c{i}")])
+                .build();
+            colors.append(&color);
+        }
+        let card = column(8);
+        card.set_valign(Align::Center);
+        card.append(&facts);
+        card.append(&colors);
+        let side = column(12);
+        side.set_valign(Align::Center);
+        let big_heart = Icon::new(icon::HEART, 32);
+        big_heart.set_halign(Align::Start);
+        big_heart.add_css_class("acento");
+        side.append(&card);
+        side.append(&big_heart);
+        side.append(&message);
+        let scene = line(32);
+        scene.append(&skull);
+        scene.append(&side);
         let empty = column(18);
-        empty.set_valign(Align::Center);
         margins(&empty, 14);
-        empty.append(&skull);
-        empty.append(&message);
+        empty.set_margin_start(32);
+        empty.append(&scene);
         empty.append(&genres);
         let body = gtk::Stack::builder().vexpand(true).build();
         // Con scroll propio: si la ventana es baja, no la obliga a crecer.
@@ -477,7 +592,6 @@ impl View {
         body.add_named(&list_scroll, Some("lista"));
         let lists = column(0);
         lists.append(&header);
-        lists.append(&shelves);
         lists.append(&body);
 
         let pages = gtk::Stack::builder()
@@ -494,14 +608,24 @@ impl View {
             pages.add_named(&glass, Some(name));
         }
         pages.add_named(&home.cyber, Some("cyber"));
+        pages.add_named(&more.root, Some("mas"));
 
         let seek = slot.clone();
-        let lyrics = Rc::new(Panel::new(move |time| {
-            let view = seek.borrow().upgrade();
-            if let Some(view) = view {
-                view.act(|s| s.seek((time - s.position).round() as i32));
-            }
-        }));
+        let shift = slot.clone();
+        let lyrics = Rc::new(Panel::new(
+            move |time| {
+                let view = seek.borrow().upgrade();
+                if let Some(view) = view {
+                    view.act(|s| s.seek_seconds(time));
+                }
+            },
+            move |seconds| {
+                let view = shift.borrow().upgrade();
+                if let Some(view) = view {
+                    view.act(|s| s.shift_lyrics(seconds));
+                }
+            },
+        ));
         lyrics.root.set_visible(false);
         on_click(&lyrics.close, slot, View::toggle_lyrics);
 
@@ -663,6 +787,7 @@ impl View {
             is_narrow: Cell::new(false),
             height: Cell::new(0),
             shows_dock: Cell::new(shows_dock),
+            is_solid: Cell::new(is_solid),
             notice_timer: RefCell::default(),
             rows: RefCell::default(),
             window,
@@ -681,19 +806,31 @@ impl View {
             dock_cover,
             dock_picture,
             dock_source,
-            themes,
             theme_options,
             personalize,
             personalize_text,
             swatch,
+            surprise,
+            surprise_text,
+            surprise_hint,
+            glass,
+            glass_hint,
             pages,
             home,
+            more,
+            kicker,
+            play_all,
+            random,
+            sorts,
             title,
             detail,
             entry,
             shelves,
             body,
             skull,
+            card,
+            facts,
+            big_heart,
             message,
             genres,
             items,
@@ -735,7 +872,7 @@ impl View {
             Page::Search => self.open(Tab::Discover),
             Page::Library if self.tab.get() == Tab::Discover => self.open(Tab::Likes),
             Page::Library => self.open(self.tab.get()),
-            Page::Home | Page::Cyber => {
+            Page::Home | Page::Cyber | Page::More => {
                 self.page.set(page);
                 self.act(|s| {
                     if page == Page::Cyber {
@@ -753,7 +890,7 @@ impl View {
             Page::Library
         });
         self.tab.set(tab);
-        self.session.borrow_mut().local_filter.clear();
+        self.session.borrow_mut().library_filter.clear();
         // Avisa de que ha cambiado: que no haya nada prestado.
         self.entry.set_text("");
         self.act(|s| {
@@ -773,7 +910,20 @@ impl View {
         self.act(|s| s.search(genre, autoplay));
     }
 
+    fn go_back(self: &Rc<Self>) {
+        let is_cyber = self.session.borrow().more.id == Some(SectionId::Cyber);
+        self.go(if self.page.get() == Page::More && is_cyber {
+            Page::Cyber
+        } else {
+            Page::Home
+        });
+    }
+
+    /// Desde la portada se queda en ella; en las listas, enseña lo que encuentra.
     fn chaos(self: &Rc<Self>) {
+        if self.page.get() == Page::Home {
+            return self.act(Session::dive);
+        }
         self.open(Tab::Discover);
         self.act(Session::chaos);
     }
@@ -799,16 +949,28 @@ impl View {
                 self.act(|s| s.play_shuffled(s.sections[id as usize].tracks.clone()))
             }
             Action::More(id) => {
-                let tag = self.session.borrow().sections[id as usize]
-                    .tags
-                    .first()
-                    .cloned();
-                if let Some(tag) = tag {
-                    self.search(&tag, false);
-                }
+                self.page.set(Page::More);
+                self.act(|s| s.open_more(id, hour()));
             }
+            Action::PlayMore(i) => {
+                let is_current = {
+                    let s = self.session.borrow();
+                    let pressed = s.more.tracks.get(i).map(|t| &t.id);
+                    pressed.is_some() && pressed == s.playing().map(|t| &t.id)
+                };
+                self.act(|s| {
+                    if is_current {
+                        s.toggle_pause()
+                    } else {
+                        s.play_more(i)
+                    }
+                });
+            }
+            Action::ShuffleMore => self.act(|s| s.play_shuffled(s.more.tracks.clone())),
+            Action::LoadMore => self.act(|s| s.load_more(hour())),
+            Action::Back => self.go_back(),
             Action::Tune(i) => self.act(|s| s.tune(i)),
-            Action::Chaos => self.chaos(),
+            Action::Chaos => self.act(Session::dive),
             Action::Refresh => self.act(|s| s.load_home(hour(), true)),
             Action::OpenCyber => self.go(Page::Cyber),
             Action::CloseCyber => self.go(Page::Home),
@@ -823,8 +985,10 @@ impl View {
     }
 
     fn visible_tracks(&self) -> Vec<Track> {
-        if matches!(self.page.get(), Page::Home | Page::Cyber) {
-            return Vec::new();
+        match self.page.get() {
+            Page::Home | Page::Cyber => return Vec::new(),
+            Page::More => return self.session.borrow().more.tracks.clone(),
+            Page::Search | Page::Library => {}
         }
         self.session
             .borrow()
@@ -850,7 +1014,7 @@ impl View {
     }
 
     fn toggle_lyrics(self: &Rc<Self>) {
-        let is_open = !self.lyrics.root.is_visible();
+        let is_open = !self.lyrics.root.get_visible();
         self.lyrics.root.set_visible(is_open);
         self.make_room();
         self.act(|s| s.set_setting("letras", if is_open { "si" } else { "no" }));
@@ -878,10 +1042,8 @@ impl View {
             None => Theme::Surprise(any_hue(), self.theme.get().base()),
         };
         self.theme.set(theme);
-        self.style.apply(theme, self.cover_color.get());
-        if name != "sorpresa" {
-            self.themes.popdown();
-        }
+        self.style
+            .apply(theme, self.cover_color.get(), self.is_solid.get());
         self.act(|s| s.set_setting("tema", &theme.name()));
     }
 
@@ -900,9 +1062,9 @@ impl View {
         });
         self.entry.connect_activate(move |_| handler());
         let handler = later(&slot, |v| {
-            if v.tab.get() == Tab::Local {
+            if v.tab.get() != Tab::Discover {
                 let text = v.entry.text();
-                v.act(|s| s.local_filter = text.into());
+                v.act(|s| s.library_filter = text.into());
             }
         });
         self.entry.connect_changed(move |_| handler());
@@ -931,6 +1093,20 @@ impl View {
             v.tastes_entry.grab_focus();
         });
         self.tastes_editor.connect_show(move |_| handler());
+
+        let weak = Rc::downgrade(self);
+        self.glass.connect_active_notify(move |glass| {
+            if let Some(view) = weak.upgrade() {
+                view.is_solid.set(!glass.is_active());
+                view.style.apply(
+                    view.theme.get(),
+                    view.cover_color.get(),
+                    view.is_solid.get(),
+                );
+                let value = if glass.is_active() { "si" } else { "no" };
+                view.act(|s| s.set_setting("transparencia", value));
+            }
+        });
 
         self.connect_list();
         self.connect_keys();
@@ -1057,12 +1233,15 @@ impl View {
         }
         match key {
             gdk::Key::slash | gdk::Key::KP_Divide => {
-                if self.page.get() != Page::Library || self.tab.get() != Tab::Local {
+                let can_filter = matches!(self.tab.get(), Tab::Local | Tab::Likes);
+                if self.page.get() != Page::Library || !can_filter {
                     self.open(Tab::Discover);
                 }
                 self.entry.grab_focus();
             }
-            gdk::Key::Escape if self.page.get() == Page::Cyber => self.go(Page::Home),
+            gdk::Key::Escape if matches!(self.page.get(), Page::Cyber | Page::More) => {
+                self.go_back()
+            }
             gdk::Key::c => self.chaos(),
             gdk::Key::l => self.toggle_lyrics(),
             gdk::Key::m => self.like_playing(),
@@ -1094,6 +1273,7 @@ impl View {
         self.tastes_box
             .set_visible(height >= 560 && !self.is_narrow.get());
         self.arrange_dock();
+        self.home.set_wide(width >= 1500);
 
         let is_narrow = width < NARROW;
         if self.is_narrow.replace(is_narrow) == is_narrow && self.sidebar.width_request() != -1 {
@@ -1141,7 +1321,7 @@ impl View {
 
     /// En estrecho no caben las letras y la lista a la vez.
     fn make_room(&self) {
-        let is_open = self.lyrics.root.is_visible();
+        let is_open = self.lyrics.root.get_visible();
         self.pages.set_visible(!(is_open && self.is_narrow.get()));
         self.lyrics.root.set_hexpand(self.is_narrow.get());
     }
@@ -1153,7 +1333,7 @@ impl View {
         if !notice.is_empty() {
             self.show_notice(&notice);
         }
-        if self.lyrics.root.is_visible() {
+        if self.lyrics.root.get_visible() {
             self.session.borrow_mut().load_lyrics();
         }
         let session = self.session.borrow();
@@ -1161,18 +1341,21 @@ impl View {
         self.pages.set_visible_child_name(match page {
             Page::Home => "inicio",
             Page::Cyber => "cyber",
+            Page::More => "mas",
             Page::Search | Page::Library => "listas",
         });
         self.sync_sidebar(&session);
         if matches!(page, Page::Home | Page::Cyber) {
             self.home.sync(&session, &self.covers);
+        } else if page == Page::More {
+            self.more.sync(&session, &self.covers);
         } else {
             self.sync_header(&session);
             self.sync_list(&session);
         }
         self.sync_player(&session);
         self.sync_cover(&session);
-        if self.lyrics.root.is_visible() {
+        if self.lyrics.root.get_visible() {
             self.lyrics.sync(&session);
         }
         self.sync_clock(&session);
@@ -1215,7 +1398,7 @@ impl View {
     }
 
     fn sync_sidebar(&self, s: &Session) {
-        let page = if self.page.get() == Page::Cyber {
+        let page = if matches!(self.page.get(), Page::Cyber | Page::More) {
             Page::Home
         } else {
             self.page.get()
@@ -1239,16 +1422,45 @@ impl View {
         for (name, option) in &self.theme_options {
             toggle_class(option, "puesta", theme.starts_with(name));
         }
+        let is_surprise = matches!(self.theme.get(), Theme::Surprise(..));
+        toggle_class(&self.surprise, "puesta", is_surprise);
+        self.surprise_text.set_text(if is_surprise {
+            "¡Otra sorpresa!"
+        } else {
+            "Sorpresa"
+        });
+        self.surprise_hint.set_text(match self.theme.get().base() {
+            Base::Light => "Colores pastel claros al azar.",
+            Base::Mid => "Tonos medios al azar con acento eléctrico.",
+            Base::Dark => "Colores oscuros al azar: neón, cyberpunk…",
+        });
+        self.glass_hint.set_text(if self.is_solid.get() {
+            "Colores sólidos y planos."
+        } else {
+            "Paneles translúcidos."
+        });
     }
 
     fn sync_header(&self, s: &Session) {
         let tab = self.tab.get();
-        self.shelves.set_visible(tab != Tab::Discover);
-        let mut shelf = self.shelves.first_child();
-        for (this, _) in SHELVES {
+        let is_library = tab != Tab::Discover;
+        self.kicker.set_visible(is_library);
+        self.shelves.set_visible(is_library);
+        let mut shelf = self.shelves.first_child().and_downcast::<gtk::Button>();
+        for (this, name) in SHELVES {
             let Some(button) = shelf else { break };
+            let count = match this {
+                Tab::Likes => s.likes.len(),
+                Tab::Local => s.local.len(),
+                _ => s.queue.len(),
+            };
+            button.set_label(&if count > 0 {
+                format!("{name}  {count}")
+            } else {
+                name.into()
+            });
             toggle_class(&button, "puesta", this == tab);
-            shelf = button.next_sibling();
+            shelf = button.next_sibling().and_downcast();
         }
         let total = s.tracks(tab).len();
         let songs = if total == 1 {
@@ -1257,22 +1469,73 @@ impl View {
             format!("{total} canciones")
         };
         let (title, detail) = match tab {
-            Tab::Discover if s.genre.is_empty() => {
-                ("Buscar", "Música que casi nadie ha oído".into())
+            Tab::Discover if s.genre.is_empty() && !s.is_searching => {
+                ("Buscar", "Música que casi nadie ha oído.".into())
             }
             Tab::Discover if s.is_searching => (s.genre.as_str(), "Buscando…".into()),
             Tab::Discover => (s.genre.as_str(), format!("{songs} por descubrir")),
-            Tab::Queue | Tab::Likes | Tab::Local => ("Biblioteca", songs),
+            Tab::Likes => (
+                "Favoritos",
+                "Guardado solo en este equipo, sin cuentas.".into(),
+            ),
+            Tab::Local => ("Mi música", format!("{songs} de tu carpeta Música.")),
+            Tab::Queue => ("Cola", songs),
         };
         self.title.set_text(title);
         self.detail.set_text(&detail);
+        self.play_all.set_visible(is_library);
+        self.play_all.set_sensitive(total > 0);
+        self.random.set_visible(total > 0);
+
+        // Con la lista vacía no hay nada que filtrar, salvo que sea por el filtro.
+        let can_filter =
+            matches!(tab, Tab::Likes | Tab::Local) && (total > 0 || !s.library_filter.is_empty());
+        self.sorts.set_visible(can_filter);
+        self.entry.set_visible(!is_library || can_filter);
+        toggle_class(&self.entry, "buscador", !is_library);
         self.entry
-            .set_visible(matches!(tab, Tab::Discover | Tab::Local));
-        self.entry.set_placeholder_text(Some(if tab == Tab::Local {
-            "Filtrar"
+            .set_width_request(if is_library || self.is_narrow.get() {
+                190
+            } else {
+                480
+            });
+        self.entry.set_placeholder_text(Some(if is_library {
+            "Filtrar…"
         } else {
-            "Buscar un género"
+            "Género, artista o canción…"
         }));
+        let mut button = self.sorts.first_child();
+        for (sort, _) in SORTS {
+            let Some(this) = button else { break };
+            // La carpeta no guarda fechas: de entrada va por artista.
+            let is_folder = tab == Tab::Local;
+            this.set_visible(!(is_folder && sort == Sort::Recent));
+            let chosen = match s.library_sort {
+                Sort::Recent if is_folder => Sort::Artist,
+                chosen => chosen,
+            };
+            toggle_class(&this, "puesta", sort == chosen);
+            button = this.next_sibling();
+        }
+    }
+
+    /// La ficha de Buscar, al estilo de fastfetch.
+    fn facts(&self, s: &Session) -> String {
+        let likes = format!("{} favoritos, {} en la cola", s.likes.len(), s.queue.len());
+        let rows = [
+            ("Versión", env!("CARGO_PKG_VERSION")),
+            ("Motor", "Rust · GTK 4"),
+            ("Audio", "mpv (completo)"),
+            ("Datos", "Audius"),
+            ("Letras", "LRCLIB"),
+            ("Tema", self.theme.get().label()),
+            ("Biblioteca", likes.as_str()),
+        ];
+        let mut text = format!("<b>menta@escritorio</b>\n{}", "-".repeat(20));
+        for (name, value) in rows {
+            text.push_str(&format!("\n<b>{name}</b>: {value}"));
+        }
+        text
     }
 
     fn sync_list(&self, s: &Session) {
@@ -1281,16 +1544,32 @@ impl View {
         let is_busy = tab == Tab::Discover && s.is_searching;
         let is_empty = tracks.is_empty() || is_busy;
         if is_empty {
-            self.skull.set_visible(tab == Tab::Discover);
-            self.genres.set_visible(tab == Tab::Discover && !is_busy);
+            let is_idle = tab == Tab::Discover && !is_busy;
+            set_ascii(
+                &self.skull,
+                match tab {
+                    Tab::Discover => SKULL,
+                    Tab::Likes => ART_LIKES,
+                    _ => ART_LISTS,
+                },
+            );
+            self.card.set_visible(is_idle);
+            self.facts.set_markup(&self.facts(s));
+            self.big_heart.set_visible(tab == Tab::Likes);
+            self.genres.set_visible(is_idle);
             self.message.set_text(match tab {
                 Tab::Discover if is_busy => "Rebuscando en lo que casi nadie escucha…",
-                Tab::Discover => "Elige un género o escribe el tuyo",
-                Tab::Queue => "La cola está vacía. Pulsa + en una canción para añadirla",
-                Tab::Likes => "Aquí aparecerán las canciones que marques con ♥",
+                Tab::Discover => "Escribe y pulsa Intro, o elige un género:",
+                Tab::Queue => "La cola está vacía. Pulsa + en una canción para añadirla.",
+                Tab::Likes | Tab::Local if !s.library_filter.is_empty() => {
+                    "Ninguna canción coincide."
+                }
+                Tab::Likes => {
+                    "Aún no has guardado canciones. Pulsa el corazón en el reproductor o en \
+                     cualquier lista y aparecerán aquí."
+                }
                 Tab::Local if s.local_state != LocalState::Ready => "Leyendo tu música…",
-                Tab::Local if !s.local_filter.is_empty() => "Ninguna canción coincide",
-                Tab::Local => "No hay canciones en tu carpeta Música",
+                Tab::Local => "No hay canciones en tu carpeta Música.",
             });
         }
         self.body
@@ -1324,13 +1603,20 @@ impl View {
             Tab::Queue => s.current == Some(item.position() as usize),
             _ => s.playing().is_some_and(|t| t.id == track.id),
         };
-        row.mark(item.position(), is_playing, s.liked.contains(&track.id));
+        row.mark(
+            item.position(),
+            is_playing,
+            s.is_playing(),
+            s.liked.contains(&track.id),
+        );
     }
 
     fn sync_player(&self, s: &Session) {
         let track = s.playing();
         self.song
             .set_text(track.map_or("Elige una canción para empezar", |t| &t.title));
+        self.song
+            .set_max_width_chars(if track.is_some() { 24 } else { 32 });
         self.artist.set_text(track.map_or("", |t| &t.artist));
         self.artist
             .set_visible(track.is_some_and(|t| !t.artist.is_empty()));
@@ -1390,20 +1676,25 @@ impl View {
         self.end.set_text(&clock(duration as u32));
         self.volume.set_value(s.volume);
         toggle_class(&self.shuffle, "puesto", s.is_shuffled);
-        toggle_class(&self.lyrics_button, "puesto", self.lyrics.root.is_visible());
+        toggle_class(
+            &self.lyrics_button,
+            "puesto",
+            self.lyrics.root.get_visible(),
+        );
         toggle_class(&self.sheet, "suena", track.is_some());
     }
 
     fn sync_clock(&self, s: &Session) {
-        self.now.set_text(&clock(s.position as u32));
+        let now = s.now();
+        self.now.set_text(&clock(now as u32));
         let part = if s.duration > 0.0 {
-            s.position / s.duration
+            now / s.duration
         } else {
             0.0
         };
         self.progress.set_value(part);
-        if self.lyrics.root.is_visible() {
-            self.lyrics.follow(s.position, s.is_playing());
+        if self.lyrics.root.get_visible() {
+            self.lyrics.follow(now, s.is_playing());
         }
     }
 
@@ -1422,7 +1713,8 @@ impl View {
             .show_with_color(track, NOW_COVER, &self.now_picture, move |color| {
                 if let Some(view) = weak.upgrade() {
                     view.cover_color.set(color);
-                    view.style.apply(view.theme.get(), color);
+                    view.style
+                        .apply(view.theme.get(), color, view.is_solid.get());
                 }
             });
     }

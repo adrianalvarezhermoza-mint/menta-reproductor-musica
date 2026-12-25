@@ -21,6 +21,7 @@ pub struct Row {
     pub queue: gtk::Button,
     queue_icon: Icon,
     number: gtk::Label,
+    play: Icon,
     picture: gtk::Picture,
     title: gtk::Label,
     artist: gtk::Label,
@@ -34,6 +35,11 @@ impl Row {
             .width_chars(3)
             .css_classes(["tenue", "numero"])
             .build();
+        // Al pasar por encima, el número deja sitio al botón de reproducir.
+        let play = Icon::filled(icon::PLAY, 14);
+        play.add_css_class("acento");
+        let place = gtk::Overlay::builder().child(&number).build();
+        place.add_overlay(&play);
         let (cover, picture) = covers::placeholder(COVER);
         let (title, artist) = (label("", &["nombre"]), label("", &["tenue"]));
         let names = column(0);
@@ -58,7 +64,7 @@ impl Row {
         let root = line(11);
         root.add_css_class("fila");
         for widget in [
-            number.upcast_ref::<gtk::Widget>(),
+            place.upcast_ref::<gtk::Widget>(),
             cover.upcast_ref(),
             names.upcast_ref(),
             plays.upcast_ref(),
@@ -75,6 +81,7 @@ impl Row {
             queue,
             queue_icon,
             number,
+            play,
             picture,
             title,
             artist,
@@ -109,13 +116,12 @@ impl Row {
     }
 
     /// Lo que cambia sin que cambie la lista.
-    pub fn mark(&self, position: u32, is_playing: bool, is_liked: bool) {
-        self.number.set_text(&if is_playing {
-            "▶".into()
-        } else {
-            (position + 1).to_string()
-        });
-        toggle_class(&self.root, "suena", is_playing);
+    pub fn mark(&self, position: u32, is_current: bool, is_sounding: bool, is_liked: bool) {
+        self.number.set_text(&(position + 1).to_string());
+        let is_sounding = is_current && is_sounding;
+        self.play
+            .set(if is_sounding { icon::PAUSE } else { icon::PLAY }, true);
+        toggle_class(&self.root, "suena", is_current);
         show_like(&self.like, &self.heart, is_liked);
     }
 }
@@ -124,8 +130,8 @@ pub fn show_like(button: &gtk::Button, heart: &Icon, is_liked: bool) {
     heart.set(icon::HEART, is_liked);
     toggle_class(button, "puesto", is_liked);
     button.set_tooltip_text(Some(if is_liked {
-        "Quitar de Me gusta"
+        "Quitar de Favoritos"
     } else {
-        "Me gusta"
+        "Guardar en Favoritos"
     }));
 }

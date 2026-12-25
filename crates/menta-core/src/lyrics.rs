@@ -1,9 +1,14 @@
 //! Letras de LRCLIB (<https://lrclib.net>): base pública, gratuita y sin clave.
-use std::{thread, time::Duration};
+use std::{
+    env, fs,
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::store::Store;
+use crate::{Track, store::Store};
 
 const API: &str = "https://lrclib.net/api";
 const DAY: u64 = 24 * 3600;
@@ -14,6 +19,9 @@ pub struct Lyrics {
     pub synced: String,
     pub plain: String,
     pub is_instrumental: bool,
+    /// Segundos que esta copia de la canción va por detrás de la letra.
+    #[serde(skip)]
+    pub offset: f64,
 }
 
 #[derive(Deserialize)]
@@ -35,6 +43,7 @@ impl From<ApiLyrics> for Lyrics {
             synced: l.synced_lyrics.unwrap_or_default(),
             plain: l.plain_lyrics.unwrap_or_default(),
             is_instrumental: l.instrumental,
+            offset: 0.0,
         }
     }
 }
@@ -56,11 +65,25 @@ impl Lyrics {
             lines.extend(
                 times
                     .into_iter()
-                    .map(|time| (time, rest.trim().to_string())),
+                    .map(|time| ((time + self.offset).max(0.0), rest.trim().to_string())),
             );
         }
         lines.sort_by(|a, b| a.0.total_cmp(&b.0));
         lines
+    }
+
+    /// La letra en formato LRC, ya puesta en hora.
+    pub fn to_lrc(&self) -> String {
+        self.lines()
+            .iter()
+            .map(|(time, text)| {
+                format!(
+                    "[{:02}:{:05.2}] {text}\n",
+                    (time / 60.0) as u32,
+                    time % 60.0
+                )
+            })
+            .collect()
     }
 }
 
@@ -191,6 +214,97 @@ pub fn find(artist: &str, title: &str, duration: f64) -> Result<Option<Lyrics>, 
     Ok(lyrics)
 }
 
+/// Como [`find`], y la pone en hora con esta copia de la canción.
+pub fn find_for(track: &Track) -> Result<Option<Lyrics>, String> {
+    let mut lyrics = find(&track.artist, &track.title, track.duration_secs.into())?;
+    if let Some(l) = lyrics.as_mut().filter(|l| !l.synced.is_empty()) {
+        l.offset = offset(track);
+    }
+    Ok(lyrics)
+}
+
+/// El silencio del principio más lo que se haya corregido a mano.
+fn offset(track: &Track) -> f64 {
+    let Ok(store) = Store::open() else { return 0.0 };
+    let silence = if track.is_local() {
+        known_silence(&store, &track.stream_url)
+    } else {
+        Default::default()
+    };
+    silence + manual_offset(&store, &track.id)
+}
+
+fn manual_key(id: &str) -> String {
+    format!("desfase:{id}")
+}
+
+pub fn manual_offset(store: &Store, id: &str) -> f64 {
+    store
+        .cached(&manual_key(id), u32::MAX.into())
+        .unwrap_or(0.0)
+}
+
+/// Guarda la corrección a mano y avisa a la isla del escritorio.
+pub fn set_manual_offset(store: &Store, id: &str, seconds: f64) {
+    store.cache(&manual_key(id), &seconds);
+    if let Some(dir) = env::var_os("XDG_RUNTIME_DIR") {
+        let _ = fs::write(std::path::Path::new(&dir).join("menta-letra"), "");
+    }
+}
+
+fn known_silence(store: &Store, path: &str) -> f64 {
+    let size = fs::metadata(path).map_or(0, |m| m.len());
+    let key = format!("silencio:{size}:{path}");
+    store.cached(&key, u32::MAX.into()).unwrap_or_else(|| {
+        let silence = leading_silence(path).unwrap_or(0.0);
+        store.cache(&key, &silence);
+        silence
+    })
+}
+
+const RATE: usize = 8000;
+/// Los discos ya traen este silencio, y la letra cuenta con él.
+const USUAL: f64 = 0.2;
+
+/// Muchas copias empiezan con segundos de silencio que el disco no tiene, y la
+/// letra se adelantaría. `mpv` tarda unas décimas en leer el principio.
+fn leading_silence(path: &str) -> Option<f64> {
+    let output = Command::new("mpv")
+        .args([
+            "--no-config",
+            "--no-video",
+            "--no-terminal",
+            "--ao=pcm",
+            "--ao-pcm-file=/dev/stdout",
+            "--ao-pcm-waveheader=no",
+            "--audio-format=s16",
+            "--audio-channels=mono",
+            "--length=15",
+        ])
+        .arg(format!("--audio-samplerate={RATE}"))
+        .arg("--")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    Some(silence_in(&output.stdout))
+}
+
+fn silence_in(pcm: &[u8]) -> f64 {
+    let samples = pcm
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes([b[0], b[1]]));
+    // Un principio flojito no es silencio: el umbral es casi cero.
+    let silence = samples
+        .into_iter()
+        .position(|s| s.unsigned_abs() > 10)
+        .map_or(0.0, |i| i as f64 / RATE as f64);
+    if silence > 0.5 { silence - USUAL } else { 0.0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +325,29 @@ mod tests {
                 (60.0, text("Coro"))
             ]
         );
+    }
+
+    #[test]
+    fn shifts_the_whole_song() {
+        let l = Lyrics {
+            synced: "[00:58.50]Hola\n[00:01]Antes".into(),
+            offset: 3.0,
+            ..Lyrics::default()
+        };
+        assert_eq!(l.to_lrc(), "[00:04.00] Antes\n[01:01.50] Hola\n");
+        let early = Lyrics { offset: -2.0, ..l };
+        assert_eq!(early.lines()[0].0, 0.0);
+    }
+
+    #[test]
+    fn measures_only_real_silence() {
+        let song = |quiet: usize| -> Vec<u8> {
+            let samples = [vec![3i16; quiet], vec![900; 100]].concat();
+            samples.iter().flat_map(|s| s.to_le_bytes()).collect()
+        };
+        assert_eq!(silence_in(&song(3 * RATE)), 3.0 - USUAL);
+        assert_eq!(silence_in(&song(RATE / 4)), 0.0);
+        assert_eq!(silence_in(&[]), 0.0);
     }
 
     #[test]

@@ -18,10 +18,11 @@ AVISOS = False           # True: aviso con la portada al cambiar de cancion
 SIN_AVISO = ("falkon", "chromium", "firefox")     # los videos de la web no avisan
 
 RUN = os.environ["XDG_RUNTIME_DIR"]
+AJUSTE = os.path.join(RUN, "menta-letra")     # Menta lo toca al corregir una letra
 MODO = os.path.join(RUN, "isla-%s.modo" % os.environ.get("WAYLAND_DISPLAY", "x"))
 cambio = threading.Event()
 mover = threading.Event()
-cancion = None           # (reproductor, estado, titulo, artista, portada, microsegundos)
+cancion = None           # (reproductor, estado, titulo, artista, portada, microsegundos, direccion)
 versos = None            # ((titulo, artista), [segundos], [textos])
 reloj = None             # (segundo de la cancion, cuando se miro)
 
@@ -61,7 +62,7 @@ def buscar_letra(c):
     artista, titulo = nombre(c)
     try:
         segundos = str(int(c[5] or 0) // 1000000)
-        p = subprocess.run(["menta", "--letra", artista, titulo, segundos],
+        p = subprocess.run(["menta", "--letra", artista, titulo, segundos, c[6]],
                            capture_output=True, text=True, timeout=60)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return
@@ -73,17 +74,29 @@ def buscar_letra(c):
     lineas.sort()
     if lineas and cancion and cancion[2:4] == c[2:4]:
         versos = (c[2:4], [x[0] for x in lineas], [x[1] for x in lineas])
+        mover.set()                     # pone el reloj en hora ya mismo
         cambio.set()
 
 
+def ajuste():
+    try:
+        return os.stat(AJUSTE).st_mtime_ns
+    except OSError:
+        return 0
+
+
 def seguir():
-    """Mira por donde va la cancion: al cambiar algo y cada 5 s, por si saltas."""
+    """Mira por donde va la cancion: al cambiar algo y cada 2 s, por si saltas."""
     global reloj
     pedida = visto = None
+    corregida = ajuste()
     while True:
         c = cancion
         activa = (LETRA and es_musica() and c and c[2] and c[1] in ("Playing", "Paused")
                   and not c[0].lower().startswith(SIN_AVISO))
+        if ajuste() != corregida:
+            corregida = ajuste()
+            pedida = None               # misma letra, con otro desfase
         if activa and pedida != c[2:4]:
             pedida = c[2:4]
             if nombre(c)[0]:
@@ -97,7 +110,7 @@ def seguir():
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     reloj = None
             visto = c[:4]
-        mover.wait(5)
+        mover.wait(2)
         mover.clear()
 
 
@@ -128,7 +141,7 @@ def avisar(c):
 
 def escuchar():
     global cancion
-    formato = "\t".join("{{%s}}" % x for x in ("playerName", "status", "title", "artist", "mpris:artUrl", "mpris:length"))
+    formato = "\t".join("{{%s}}" % x for x in ("playerName", "status", "title", "artist", "mpris:artUrl", "mpris:length", "xesam:url"))
     while True:
         try:
             p = subprocess.Popen(["playerctl", "--follow", "metadata", "--format", formato],
@@ -138,7 +151,7 @@ def escuchar():
         hijos.append(p)
         for l in p.stdout:
             d = l.rstrip("\n").split("\t")
-            cancion = tuple(d) if len(d) == 6 else None
+            cancion = tuple(d) if len(d) == 7 else None
             cambio.set()
             mover.set()
         cancion = None

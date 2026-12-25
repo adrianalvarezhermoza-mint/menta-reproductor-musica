@@ -105,8 +105,10 @@ qué hacer cuando los ♥ casi igualan a las reproducciones.
       *Pendiente del visto bueno.*
 - [ ] **4. Cerebro.** Last.fm: tus géneros, artistas afines y Cápsula Anónima.
 - [ ] **5. Más fuentes.** Internet Archive, Radio Browser y Jamendo.
-- [ ] **6. Extras.** Hechos: letras, temas, NTS, tecla R y la isla con letras
-      (`extras/isla`). Falta el resto de secciones.
+- [ ] **6. Extras.** Hechos: letras (con desfase automático y a
+      mano), «Ver más», Frecuencia de Afinidad, temas, NTS, tecla R y la isla con letras
+      (`extras/isla`). No están el panel de claves, los
+      álbumes ni el medidor de uso: dependían de Last.fm, YouTube y Deezer.
 - [ ] **7. Limpieza y 1.0.** Borrar la parte web y reescribir el README.
 
 Un paso está terminado cuando sus pruebas pasan, `clippy` no avisa de nada y la

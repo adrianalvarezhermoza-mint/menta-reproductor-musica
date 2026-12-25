@@ -61,12 +61,20 @@ pub fn toggle_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     }
 }
 
-/// Un dibujo de texto, con todas las líneas igual de largas para centrarlo.
-pub fn ascii(art: &str, classes: &[&str]) -> gtk::Label {
+fn even(art: &str) -> String {
     let width = art.lines().map(|l| l.chars().count()).max().unwrap_or(0);
     let lines: Vec<String> = art.lines().map(|l| format!("{l:<width$}")).collect();
+    lines.join("\n")
+}
+
+pub fn set_ascii(label: &gtk::Label, art: &str) {
+    label.set_text(&even(art));
+}
+
+/// Un dibujo de texto, con todas las líneas igual de largas para centrarlo.
+pub fn ascii(art: &str, classes: &[&str]) -> gtk::Label {
     gtk::Label::builder()
-        .label(lines.join("\n"))
+        .label(even(art))
         .css_classes(classes)
         .halign(Align::Center)
         .valign(Align::Center)

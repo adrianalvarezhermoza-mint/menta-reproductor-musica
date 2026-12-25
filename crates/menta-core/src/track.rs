@@ -29,6 +29,44 @@ impl Track {
     pub fn is_local(&self) -> bool {
         self.id.starts_with("local:")
     }
+
+    /// La reconoce por lo que anuncia un reproductor: `file:///…`, una ruta o la
+    /// dirección de Audius. Así comparte con la ventana lo guardado de ella.
+    pub fn from_source(source: &str) -> Track {
+        let path = match source.strip_prefix("file://") {
+            Some(encoded) => decode(encoded),
+            None => source.to_string(),
+        };
+        let audius = path
+            .strip_prefix("https://api.audius.co/v1/tracks/")
+            .and_then(|rest| rest.strip_suffix("/stream"));
+        let id = match audius {
+            Some(id) => format!("audius:{id}"),
+            None if path.starts_with('/') => format!("local:{path}"),
+            None => String::new(),
+        };
+        Track {
+            id,
+            stream_url: path,
+            ..Track::default()
+        }
+    }
+}
+
+/// Deshace los `%C3%BA` de una dirección.
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = (bytes[i] == b'%')
+            .then(|| text.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(hex.unwrap_or(bytes[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Los textos los escribe cualquiera: se quitan los caracteres de control para
@@ -44,6 +82,16 @@ pub(crate) fn clean(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognises_a_song_by_its_source() {
+        let local = Track::from_source("file:///home/yo/M%C3%BAsica/100%25%20tuya.mp3");
+        assert_eq!(local.id, "local:/home/yo/Música/100% tuya.mp3");
+        assert_eq!(local.stream_url, "/home/yo/Música/100% tuya.mp3");
+        let web = Track::from_source("https://api.audius.co/v1/tracks/g6gJq/stream");
+        assert_eq!(web.id, "audius:g6gJq");
+        assert_eq!(Track::from_source("").id, "");
+    }
 
     #[test]
     fn strips_terminal_escapes() {

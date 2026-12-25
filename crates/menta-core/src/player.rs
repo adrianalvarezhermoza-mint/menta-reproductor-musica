@@ -27,6 +27,8 @@ pub enum Event {
     /// Duración real de la canción que suena, en segundos.
     Duration(f64),
     Paused(bool),
+    /// Suena de nuevo tras abrir o saltar: ya se puede preguntar la posición.
+    Restarted,
     Volume(f64),
     /// La canción actual no se pudo reproducir; `mpv` pasa a la siguiente.
     Failed,
@@ -152,6 +154,10 @@ impl Player {
         self.send(json!(["seek", seconds]))
     }
 
+    pub fn seek_to(&mut self, seconds: f64) -> io::Result<()> {
+        self.send(json!(["seek", seconds.max(0.0), "absolute+exact"]))
+    }
+
     pub fn set_volume(&mut self, volume: f64) -> io::Result<()> {
         self.send(json!(["set_property", "volume", volume.clamp(0.0, 100.0)]))
     }
@@ -206,6 +212,7 @@ fn parse(line: &str) -> Option<Event> {
             _ => None,
         },
         (Some("start-file"), _) => Some(Event::Opening),
+        (Some("playback-restart"), _) => Some(Event::Restarted),
         (Some("end-file"), _) if v["reason"] == "error" => Some(Event::Failed),
         (Some("property-change"), Some("pause")) => data.as_bool().map(Event::Paused),
         (Some("property-change"), Some("duration")) => data.as_f64().map(Event::Duration),
@@ -239,6 +246,10 @@ mod tests {
             Some(Event::Failed)
         );
         assert_eq!(parse(r#"{"event":"end-file","reason":"eof"}"#), None);
+        assert_eq!(
+            parse(r#"{"event":"playback-restart"}"#),
+            Some(Event::Restarted)
+        );
         assert_eq!(parse("basura"), None);
     }
 

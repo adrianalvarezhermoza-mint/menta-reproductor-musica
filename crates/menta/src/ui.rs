@@ -174,7 +174,7 @@ fn draw_empty(frame: &mut Frame, app: &App, area: Rect) {
         Tab::Queue => "La cola está vacía. Pulsa Intro o a sobre una canción".into(),
         Tab::Likes => "Pulsa m para guardar aquí la canción que suena".into(),
         Tab::Local if app.session.local_state != LocalState::Ready => "Leyendo tu música…".into(),
-        Tab::Local if !app.session.local_filter.is_empty() => {
+        Tab::Local if !app.session.library_filter.is_empty() => {
             "Ninguna coincide. Esc quita el filtro".into()
         }
         Tab::Local => "No hay canciones en tu carpeta Música".into(),

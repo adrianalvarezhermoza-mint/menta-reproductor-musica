@@ -4,6 +4,8 @@ use std::{collections::HashSet, thread};
 use crate::{Track, audius, filters, random};
 
 const PER_ROW: usize = 10;
+const PER_BATCH: usize = 16;
+const PER_DIVE: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SectionId {
@@ -12,10 +14,15 @@ pub enum SectionId {
     Hidden,
     Mood,
     Cyber,
+    Affinity,
 }
 
+/// Cuántas hay, contando las que no salen en la portada.
+pub const COUNT: usize = 6;
+
 /// Orden de la portada. CyberMint tiene su propia pantalla.
-pub const HOME: [SectionId; 4] = [
+pub const HOME: [SectionId; 5] = [
+    SectionId::Affinity,
     SectionId::Vhs,
     SectionId::Genre,
     SectionId::Hidden,
@@ -89,6 +96,7 @@ impl SectionId {
             SectionId::Hidden => "Cápsula Anónima",
             SectionId::Mood => "Mix de Ánimo Dinámico",
             SectionId::Cyber => "~/cybermint/pistas",
+            SectionId::Affinity => "Frecuencia de Afinidad",
         }
     }
 
@@ -125,6 +133,8 @@ impl SectionId {
                 let text = format!("Señales nuevas de {}.", tags.join(", "));
                 (tags, text)
             }
+            // Parte de tus artistas, no de etiquetas: ver [`affinity_plan`].
+            SectionId::Affinity => (Vec::new(), String::new()),
             SectionId::Hidden => (
                 any(&ANY_GENRE, 2),
                 "Lo que casi nadie ha oído: menos de 100 escuchas.".into(),
@@ -160,6 +170,73 @@ impl SectionId {
             filters::MAX_PLAYS
         }
     }
+}
+
+/// Tus últimos tres artistas distintos: sus canciones, y cómo contarlo.
+pub(crate) fn affinity_plan(songs: Vec<(String, String)>) -> (Vec<String>, String) {
+    let mut artists: Vec<(String, String)> = Vec::new();
+    for (id, artist) in songs {
+        let is_new = !artists
+            .iter()
+            .any(|(_, a)| a.to_lowercase() == artist.to_lowercase());
+        if id.starts_with("audius:") && is_new && artists.len() < 3 {
+            artists.push((id, artist));
+        }
+    }
+    let (ids, names): (Vec<_>, Vec<_>) = artists.into_iter().unzip();
+    let text = match names.len() {
+        0 => String::new(),
+        _ => format!("Sintonizada con {}, sin repetirlos.", names.join(", ")),
+    };
+    (ids, text)
+}
+
+/// Una canción de cada artista parecido a los de esas canciones.
+fn affinity(songs: &[String], n: usize, known: &HashSet<String>) -> Result<Vec<Track>, String> {
+    let related: Vec<Result<Vec<String>, String>> = at_once(songs, audius::related_artists);
+    if let Some(Err(e)) = related
+        .first()
+        .filter(|_| related.iter().all(Result::is_err))
+    {
+        return Err(e.clone());
+    }
+    let mut artists: Vec<String> = Vec::new();
+    for artist in related.into_iter().flatten().flatten() {
+        if !artists.contains(&artist) {
+            artists.push(artist);
+        }
+    }
+    let mut artists = random::shuffled(artists);
+    artists.truncate(n + 6);
+    let mut found = Vec::new();
+    for group in artists.chunks(6) {
+        for songs in at_once(group, audius::songs_by).into_iter().flatten() {
+            let best = filters::select(songs, "", filters::MAX_PLAYS, 4, known);
+            found.extend(random::shuffled(best).into_iter().next());
+        }
+        if found.len() >= n {
+            break;
+        }
+    }
+    found.truncate(n);
+    Ok(found)
+}
+
+fn at_once<T: Send>(
+    items: &[String],
+    work: impl Fn(&str) -> Result<T, String> + Sync,
+) -> Vec<Result<T, String>> {
+    thread::scope(|scope| {
+        let work = &work;
+        let running: Vec<_> = items
+            .iter()
+            .map(|item| scope.spawn(move || work(item)))
+            .collect();
+        running
+            .into_iter()
+            .map(|t| t.join().unwrap_or_else(|_| Err("fallo interno".into())))
+            .collect()
+    })
 }
 
 pub struct Station {
@@ -208,16 +285,7 @@ fn gather(
     n: usize,
     known: &HashSet<String>,
 ) -> Result<Vec<Track>, String> {
-    let found: Vec<Result<Vec<Track>, String>> = thread::scope(|scope| {
-        let running: Vec<_> = tags
-            .iter()
-            .map(|tag| scope.spawn(|| audius::browse(tag)))
-            .collect();
-        running
-            .into_iter()
-            .map(|t| t.join().unwrap_or_else(|_| Err("fallo interno".into())))
-            .collect()
-    });
+    let found = at_once(tags, audius::browse);
     if let Some(Err(e)) = found.first().filter(|_| found.iter().all(Result::is_err)) {
         return Err(e.clone());
     }
@@ -262,7 +330,34 @@ pub(crate) fn load(
     tags: &[String],
     known: &HashSet<String>,
 ) -> Result<Vec<Track>, String> {
-    gather(tags, id.max_plays(), PER_ROW, known)
+    batch(id, tags, PER_ROW, known)
+}
+
+/// Otra tanda para «Ver más».
+pub(crate) fn load_more(
+    id: SectionId,
+    tags: &[String],
+    known: &HashSet<String>,
+) -> Result<Vec<Track>, String> {
+    batch(id, tags, PER_BATCH, known)
+}
+
+/// Botón del Caos: unas cuantas de la Cápsula Anónima.
+pub(crate) fn dive(known: &HashSet<String>) -> Result<Vec<Track>, String> {
+    let (tags, _) = SectionId::Hidden.plan(&[], 0);
+    batch(SectionId::Hidden, &tags, PER_DIVE, known)
+}
+
+fn batch(
+    id: SectionId,
+    tags: &[String],
+    n: usize,
+    known: &HashSet<String>,
+) -> Result<Vec<Track>, String> {
+    match id {
+        SectionId::Affinity => affinity(tags, n, known),
+        _ => gather(tags, id.max_plays(), n, known),
+    }
 }
 
 pub(crate) fn tune(station: &Station, known: &HashSet<String>) -> Result<Vec<Track>, String> {
@@ -297,6 +392,20 @@ mod tests {
         assert_eq!(tags, ["dub"]);
         assert!(text.contains("dub"));
         assert_eq!(SectionId::Genre.plan(&[], 12).0.len(), 2);
+    }
+
+    #[test]
+    fn affinity_starts_from_three_different_artists() {
+        let song = |id: &str, artist: &str| (id.to_string(), artist.to_string());
+        let (ids, text) = affinity_plan(vec![
+            song("audius:1", "Ana"),
+            song("local:/x", "Beto"),
+            song("audius:2", "ANA"),
+            song("audius:3", "Caro"),
+        ]);
+        assert_eq!(ids, ["audius:1", "audius:3"]);
+        assert_eq!(text, "Sintonizada con Ana, Caro, sin repetirlos.");
+        assert!(affinity_plan(Vec::new()).0.is_empty());
     }
 
     #[test]

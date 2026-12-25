@@ -115,6 +115,42 @@ pub(crate) fn browse(tag: &str) -> Result<Vec<Track>, String> {
     page(&agent(), tag, "relevant", 0).map_err(|e| format!("Audius no responde: {e}"))
 }
 
+#[derive(Deserialize)]
+struct Artist {
+    id: String,
+}
+
+fn ask<T: serde::de::DeserializeOwned>(agent: &ureq::Agent, path: &str) -> Result<T, String> {
+    #[derive(Deserialize)]
+    struct Answer<T> {
+        data: T,
+    }
+    let answer: Answer<T> = agent
+        .get(format!("{API}/{path}"))
+        .call()
+        .and_then(|mut r| r.body_mut().read_json())
+        .map_err(|e| format!("Audius no responde: {e}"))?;
+    Ok(answer.data)
+}
+
+/// Artistas parecidos al de esa canción (`audius:…`).
+pub(crate) fn related_artists(track: &str) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct Song {
+        user: Artist,
+    }
+    let id = track.strip_prefix("audius:").ok_or("no es de Audius")?;
+    let agent = agent();
+    let song: Song = ask(&agent, &format!("tracks/{id}"))?;
+    let artists: Vec<Artist> = ask(&agent, &format!("users/{}/related?limit=30", song.user.id))?;
+    Ok(artists.into_iter().map(|a| a.id).collect())
+}
+
+pub(crate) fn songs_by(artist: &str) -> Result<Vec<Track>, String> {
+    let songs: Vec<ApiTrack> = ask(&agent(), &format!("users/{artist}/tracks?limit=30"))?;
+    Ok(songs.into_iter().map(Track::from).collect())
+}
+
 /// Busca un género: lo más relevante (dos páginas) y lo más reciente.
 /// Solo falla si fallan todas las peticiones.
 pub fn search(query: &str) -> Result<Vec<Track>, String> {

@@ -25,8 +25,10 @@ pub struct Panel {
     artist: gtk::Label,
     scroll: gtk::ScrolledWindow,
     content: gtk::Box,
+    shift_bar: gtk::Box,
+    shift_label: gtk::Label,
     /// Qué está dibujado: canción y estado.
-    drawn: RefCell<(String, u8)>,
+    drawn: RefCell<(String, u8, i64)>,
     lines: RefCell<Vec<(f64, gtk::Button)>>,
     active: Cell<Option<usize>>,
     touched: Rc<Cell<Option<Instant>>>,
@@ -36,7 +38,8 @@ pub struct Panel {
 
 impl Panel {
     /// `seek` salta a un segundo de la canción, al pulsar una línea.
-    pub fn new(seek: impl Fn(f64) + 'static) -> Panel {
+    /// `shift` retrasa o adelanta la letra esos segundos.
+    pub fn new(seek: impl Fn(f64) + 'static, shift: impl Fn(f64) + 'static) -> Panel {
         let (title, artist) = (label("", &["fuerte"]), label("", &["tenue"]));
         let names = column(1);
         names.set_hexpand(true);
@@ -54,6 +57,27 @@ impl Panel {
         header.add_css_class("cabecera");
         header.append(&names);
         header.append(&close);
+
+        let shift = Rc::new(shift);
+        let shift_label = label("", &["tenue"]);
+        shift_label.set_hexpand(true);
+        let shift_bar = line(6);
+        shift_bar.add_css_class("ajuste");
+        shift_bar.append(&shift_label);
+        for (text, seconds, hint) in [
+            ("−0,5 s", -0.5, "La letra va tarde: adelantarla"),
+            ("+0,5 s", 0.5, "La letra va antes de tiempo: retrasarla"),
+        ] {
+            let nudge = gtk::Button::builder()
+                .label(text)
+                .css_classes(["orden"])
+                .tooltip_text(hint)
+                .focusable(false)
+                .build();
+            let shift = shift.clone();
+            nudge.connect_clicked(move |_| shift(seconds));
+            shift_bar.append(&nudge);
+        }
 
         let content = column(5);
         content.set_margin_start(20);
@@ -76,6 +100,7 @@ impl Panel {
         root.set_hexpand(false);
         root.append(&header);
         root.append(&scroll);
+        root.append(&shift_bar);
         Panel {
             root,
             close,
@@ -83,7 +108,9 @@ impl Panel {
             artist,
             scroll,
             content,
-            drawn: RefCell::new((String::new(), u8::MAX)),
+            shift_bar,
+            shift_label,
+            drawn: RefCell::new((String::new(), u8::MAX, 0)),
             lines: RefCell::default(),
             active: Cell::new(None),
             touched,
@@ -104,7 +131,15 @@ impl Panel {
             LyricsState::Failed(_) => 3,
             LyricsState::Ready(_) => 4,
         };
-        let now = (s.lyrics_id.clone(), state);
+        let offset = match &s.lyrics {
+            LyricsState::Ready(l) if !l.synced.is_empty() => Some(l.offset),
+            _ => None,
+        };
+        self.shift_bar.set_visible(offset.is_some());
+        let offset = offset.unwrap_or(0.0);
+        self.shift_label
+            .set_text(&format!("Desfase: {offset:+.1} s").replace('.', ","));
+        let now = (s.lyrics_id.clone(), state, (offset * 100.0) as i64);
         if *self.drawn.borrow() != now {
             self.drawn.replace(now);
             self.redraw(&s.lyrics);
@@ -215,6 +250,11 @@ impl Panel {
         if let Some(line) = active.filter(|_| is_free).map(|i| &lines[i].1)
             && let Some(bounds) = line.compute_bounds(&self.content)
         {
+            // Recién dibujada aún no tiene tamaño: se centra en el próximo aviso.
+            if line.height() == 0 {
+                self.active.set(None);
+                return;
+            }
             let at = self.scroll.vadjustment();
             let middle = f64::from(bounds.y() + bounds.height() / 2.0)
                 + f64::from(self.content.margin_top());

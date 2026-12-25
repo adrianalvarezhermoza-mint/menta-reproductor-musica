@@ -3,8 +3,9 @@ use std::{cell::RefCell, rc::Rc};
 
 use gtk::{Align, prelude::*};
 use menta_core::{
+    Track,
     sections::{HOME, STATIONS, SectionId, Status},
-    session::Session,
+    session::{Dive, Session},
 };
 
 use crate::{
@@ -29,6 +30,11 @@ pub enum Action {
     Play(SectionId, usize),
     Shuffle(SectionId),
     More(SectionId),
+    PlayMore(usize),
+    ShuffleMore,
+    LoadMore,
+    /// De «Ver más» a donde estaba.
+    Back,
     Tune(usize),
     Chaos,
     Refresh,
@@ -36,12 +42,111 @@ pub enum Action {
     CloseCyber,
 }
 
-type Act = Rc<dyn Fn(Action)>;
+pub type Act = Rc<dyn Fn(Action)>;
 
-struct Card {
-    id: String,
-    button: gtk::Button,
+pub struct Card {
+    pub id: String,
+    pub button: gtk::Button,
     badge: Icon,
+}
+
+impl Card {
+    pub fn new(track: &Track, covers: &Rc<Covers>, play: impl Fn() + 'static) -> Card {
+        let (cover, picture) = covers::placeholder(COVER);
+        covers.show(track, COVER, &picture);
+        let badge = Icon::filled(icon::PLAY, 17);
+        let circle = gtk::CenterBox::builder()
+            .css_classes(["insignia"])
+            .halign(Align::End)
+            .valign(Align::End)
+            .can_target(false)
+            .build();
+        circle.set_center_widget(Some(&badge));
+        cover.add_overlay(&circle);
+
+        let content = column(1);
+        content.append(&cover);
+        let (title, artist) = (
+            label(&track.title, &["nombre"]),
+            label(&track.artist, &["tenue"]),
+        );
+        title.set_margin_top(9);
+        for text in [&title, &artist] {
+            text.set_max_width_chars(1);
+            text.set_hexpand(true);
+            text.set_halign(Align::Fill);
+            content.append(text);
+        }
+        let button = gtk::Button::builder()
+            .child(&content)
+            .css_classes(["tarjeta"])
+            .tooltip_text(format!(
+                "{} — {} · {} escuchas",
+                track.title, track.artist, track.plays
+            ))
+            .build();
+        button.connect_clicked(move |_| play());
+        Card {
+            id: track.id.clone(),
+            button,
+            badge,
+        }
+    }
+
+    pub fn mark(&self, s: &Session) {
+        let is_active = s.playing().is_some_and(|t| t.id == self.id);
+        toggle_class(&self.button, "activa", is_active);
+        let is_sounding = is_active && s.is_playing();
+        self.badge
+            .set(if is_sounding { icon::PAUSE } else { icon::PLAY }, true);
+    }
+}
+
+/// El cartucho: una canción al azar de la cinta.
+pub fn cassette() -> gtk::Button {
+    let window = line(8);
+    window.add_css_class("cinta");
+    window.append(&Icon::new(icon::REEL, 16));
+    window.append(&Icon::new(icon::REEL, 16));
+    let tape = column(3);
+    tape.append(&window);
+    tape.append(&osd("▶ T-120 · RANDOM"));
+    gtk::Button::builder()
+        .child(&tape)
+        .css_classes(["casete"])
+        .valign(Align::Center)
+        .tooltip_text("Insertar cinta: canción aleatoria de esta lista")
+        .focusable(false)
+        .build()
+}
+
+pub fn shuffle_button() -> gtk::Button {
+    button(
+        &Icon::new(icon::SHUFFLE, 14),
+        "Aleatoria",
+        &["aleatoria"],
+        "Reproducir esta lista en aleatorio",
+    )
+}
+
+/// Huecos con la forma de las tarjetas mientras llegan.
+fn skeleton() -> gtk::Box {
+    let row = line(4);
+    for _ in 0..6 {
+        let card = column(8);
+        margins(&card, 10);
+        for (width, height) in [(COVER, COVER), (COVER * 3 / 4, 12), (COVER / 2, 10)] {
+            let bone = gtk::Box::builder()
+                .css_classes(["hueso"])
+                .width_request(width)
+                .height_request(height)
+                .halign(Align::Start)
+                .build();
+            card.append(&bone);
+        }
+        row.append(&card);
+    }
+    row
 }
 
 /// Una sección con su carrusel.
@@ -52,6 +157,7 @@ struct Shelf {
     cards: gtk::Box,
     scroll: gtk::ScrolledWindow,
     message: gtk::Label,
+    skeleton: gtk::ScrolledWindow,
     shown: RefCell<Vec<Card>>,
     act: Act,
 }
@@ -70,16 +176,21 @@ pub struct Home {
     shelves: Vec<Shelf>,
     stations: Vec<StationCard>,
     refresh: gtk::Button,
+    refresh_text: gtk::Label,
+    chaos: gtk::Button,
+    chaos_text: gtk::Label,
+    dive: gtk::Label,
+    header: gtk::Box,
 }
 
-fn osd(text: &str) -> gtk::Label {
+pub fn osd(text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
         .css_classes(["pantalla"])
         .build()
 }
 
-fn dot() -> gtk::Box {
+pub fn dot() -> gtk::Box {
     gtk::Box::builder()
         .css_classes(["punto"])
         .valign(Align::Center)
@@ -110,28 +221,10 @@ impl Shelf {
         names.append(&description);
 
         let shuffle = if id == SectionId::Vhs {
-            let tape = column(3);
-            let window = line(0);
-            window.add_css_class("cinta");
-            window.append(&gtk::Label::new(Some("◎ ◎")));
-            tape.append(&window);
-            tape.append(&osd("▶ T-120 · RANDOM"));
-            gtk::Button::builder()
-                .child(&tape)
-                .css_classes(["casete"])
-                .tooltip_text("Reproducir esta cinta en aleatorio")
-                .focusable(false)
-                .build()
+            cassette()
         } else {
-            let icon = Icon::new(icon::SHUFFLE, 15);
-            button(
-                &icon,
-                "Aleatoria",
-                &["pildora", "fuerte"],
-                "Reproducir esta lista en aleatorio",
-            )
+            shuffle_button()
         };
-        shuffle.set_valign(Align::Center);
         let run = act.clone();
         shuffle.connect_clicked(move |_| run(Action::Shuffle(id)));
 
@@ -183,6 +276,14 @@ impl Shelf {
         let root = column(8);
         root.append(&header);
         root.append(&message);
+        // Dentro de un scroll para que no ensanche la ventana.
+        let skeleton = gtk::ScrolledWindow::builder()
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .can_target(false)
+            .child(&skeleton())
+            .build();
+        root.append(&skeleton);
         root.append(&scroll);
         if id == SectionId::Vhs {
             root.add_css_class("vhs");
@@ -203,6 +304,7 @@ impl Shelf {
             cards,
             scroll,
             message,
+            skeleton,
             shown: RefCell::default(),
             act: act.clone(),
         }
@@ -216,9 +318,14 @@ impl Shelf {
             Status::Ready if section.tracks.is_empty() => {
                 "No encontramos canciones nuevas para esta lista. Prueba a refrescar."
             }
-            Status::Loading if section.tracks.is_empty() => "Buscando…",
             _ => "",
         };
+        // Sin nada escuchado aún no hay artistas a los que parecerse.
+        self.root
+            .set_visible(self.id != SectionId::Affinity || !section.tags.is_empty());
+        self.skeleton.set_visible(
+            section.tracks.is_empty() && matches!(section.status, Status::Loading | Status::Idle),
+        );
         self.message.set_text(message);
         self.message.set_visible(!message.is_empty());
         self.scroll.set_visible(!section.tracks.is_empty());
@@ -234,16 +341,8 @@ impl Shelf {
         if !same {
             self.fill(s, covers);
         }
-        let playing = s.playing().map(|t| t.id.as_str());
         for card in self.shown.borrow().iter() {
-            let is_active = playing == Some(card.id.as_str());
-            toggle_class(&card.button, "activa", is_active);
-            let path = if is_active && s.is_playing() {
-                icon::PAUSE
-            } else {
-                icon::PLAY
-            };
-            card.badge.set(path, true);
+            card.mark(s);
         }
     }
 
@@ -253,47 +352,10 @@ impl Shelf {
         }
         let mut shown = Vec::new();
         for (i, track) in s.sections[self.id as usize].tracks.iter().enumerate() {
-            let (cover, picture) = covers::placeholder(COVER);
-            covers.show(track, COVER, &picture);
-            let badge = Icon::filled(icon::PLAY, 17);
-            let circle = gtk::CenterBox::builder()
-                .css_classes(["insignia"])
-                .halign(Align::End)
-                .valign(Align::End)
-                .can_target(false)
-                .build();
-            circle.set_center_widget(Some(&badge));
-            cover.add_overlay(&circle);
-
-            let content = column(1);
-            content.append(&cover);
-            let (title, artist) = (
-                label(&track.title, &["nombre"]),
-                label(&track.artist, &["tenue"]),
-            );
-            title.set_margin_top(9);
-            for text in [&title, &artist] {
-                text.set_max_width_chars(1);
-                text.set_hexpand(true);
-                text.set_halign(Align::Fill);
-                content.append(text);
-            }
-            let button = gtk::Button::builder()
-                .child(&content)
-                .css_classes(["tarjeta"])
-                .tooltip_text(format!(
-                    "{} — {} · {} escuchas",
-                    track.title, track.artist, track.plays
-                ))
-                .build();
             let (act, id) = (self.act.clone(), self.id);
-            button.connect_clicked(move |_| act(Action::Play(id, i)));
-            self.cards.append(&button);
-            shown.push(Card {
-                id: track.id.clone(),
-                button,
-                badge,
-            });
+            let card = Card::new(track, covers, move || act(Action::Play(id, i)));
+            self.cards.append(&card.button);
+            shown.push(card);
         }
         let more = gtk::Button::builder()
             .label("[ VER MÁS ]")
@@ -311,6 +373,15 @@ impl Shelf {
         self.scroll.hadjustment().set_value(0.0);
         self.shown.replace(shown);
     }
+}
+
+/// Un texto que cambia, junto al icono de un botón.
+fn add_text(button: &gtk::Button) -> gtk::Label {
+    let text = gtk::Label::new(None);
+    if let Some(content) = button.child().and_downcast::<gtk::Box>() {
+        content.append(&text);
+    }
+    text
 }
 
 fn station_card(index: usize, act: &Act) -> (gtk::Overlay, StationCard) {
@@ -436,18 +507,21 @@ impl Home {
         on_click(&routine, || Action::OpenCyber);
         let chaos = button(
             &Icon::new(icon::DICE, 16),
-            "Botón del Caos",
+            "",
             &["caos"],
-            "Un género al azar, y suena al instante (c)",
+            "Anti-algoritmo: suena al instante una tanda de Cápsula Anónima (c)",
         );
+        let chaos_text = add_text(&chaos);
         on_click(&chaos, || Action::Chaos);
         let refresh = button(
             &Icon::new(icon::SPARK, 16),
-            "Nuevas recomendaciones",
+            "",
             &["pildora"],
             "Otra tanda para cada sección",
         );
+        let refresh_text = add_text(&refresh);
         on_click(&refresh, || Action::Refresh);
+        let dive = label("", &["suave"]);
         let buttons = line(8);
         buttons.append(&routine);
         buttons.append(&chaos);
@@ -456,10 +530,14 @@ impl Home {
         header.set_margin_start(10);
         header.append(&greeting);
         header.append(&buttons);
+        let header_text = column(12);
+        header_text.append(&header);
+        header_text.append(&dive);
+        dive.set_margin_start(10);
 
         let page = column(34);
         margins(&page, 22);
-        page.append(&header);
+        page.append(&header_text);
         let mut shelves: Vec<Shelf> = HOME.iter().map(|&id| Shelf::new(id, &act)).collect();
         for shelf in &shelves {
             page.append(&shelf.root);
@@ -549,7 +627,22 @@ impl Home {
             shelves,
             stations,
             refresh,
+            refresh_text,
+            chaos,
+            chaos_text,
+            dive,
+            header,
         }
+    }
+
+    /// Con sitio de sobra, los botones van a la derecha del saludo.
+    pub fn set_wide(&self, is_wide: bool) {
+        self.header.set_orientation(if is_wide {
+            gtk::Orientation::Horizontal
+        } else {
+            gtk::Orientation::Vertical
+        });
+        self.greeting.set_hexpand(is_wide);
     }
 
     /// En una ventana estrecha los botones van uno debajo de otro.
@@ -571,6 +664,28 @@ impl Home {
             .iter()
             .any(|&id| matches!(s.sections[id as usize].status, Status::Loading));
         self.refresh.set_sensitive(!is_busy);
+        self.refresh_text.set_text(if is_busy {
+            "Buscando…"
+        } else {
+            "Nuevas recomendaciones"
+        });
+        let is_diving = s.dive == Dive::Loading;
+        self.chaos.set_sensitive(!is_diving);
+        self.chaos_text.set_text(if is_diving {
+            "Saliendo de la burbuja…"
+        } else {
+            "Botón del Caos"
+        });
+        let text = match &s.dive {
+            Dive::Done { title, artist } => {
+                format!("Cápsula Anónima: sonando {title} de {artist}")
+            }
+            Dive::Failed(e) => e.clone(),
+            Dive::Idle | Dive::Loading => String::new(),
+        };
+        self.dive.set_text(&text);
+        self.dive.set_visible(!text.is_empty());
+        toggle_class(&self.dive, "fallo", matches!(s.dive, Dive::Failed(_)));
         for (i, station) in self.stations.iter().enumerate() {
             let is_mine = s.station == Some(i);
             let is_sounding = is_mine && !s.is_tuning && s.is_playing();

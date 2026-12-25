@@ -72,7 +72,19 @@ impl Theme {
         }
     }
 
-    fn css(self, cover: Option<[u8; 3]>) -> String {
+    pub fn label(self) -> &'static str {
+        match self {
+            Theme::Mint => "Claro Menta",
+            Theme::Dark => "Oscuro Premium",
+            Theme::Neon => "Neón Medio",
+            Theme::System => "Como el escritorio",
+            Theme::Surprise(_, Base::Light) => "Sorpresa clara",
+            Theme::Surprise(_, Base::Dark) => "Sorpresa oscura",
+            Theme::Surprise(_, Base::Mid) => "Sorpresa media",
+        }
+    }
+
+    fn css(self, cover: Option<[u8; 3]>, is_solid: bool) -> String {
         let mut v: Vec<(&str, String)> = Vec::new();
         let mut set = |pairs: &[(&'static str, &str)]| {
             v.extend(pairs.iter().map(|(name, value)| (*name, value.to_string())));
@@ -230,6 +242,19 @@ impl Theme {
                 }
             }
         }
+        // Sin transparencia: colores planos sacados del propio tema.
+        if is_solid {
+            let mix = |part| format!("color-mix(in srgb, var(--fg) {part}%, var(--canvas))");
+            v.retain(|(name, _)| !SOLID.contains(name));
+            v.extend([
+                ("panel", mix(5)),
+                ("panel-border", mix(10)),
+                ("surface", mix(3)),
+                ("bg-a", "transparent".into()),
+                ("bg-b", "transparent".into()),
+                ("root-bg", "var(--canvas)".into()),
+            ]);
+        }
         // Salvo la sorpresa, el resplandor toma el color de la carátula.
         if !v.iter().any(|(name, _)| *name == "glow") {
             let [r, g, b] = cover.unwrap_or([167, 243, 208]);
@@ -242,6 +267,16 @@ impl Theme {
         format!(":root {{\n{vars}}}\n")
     }
 }
+
+/// Lo que cambia al quitar la transparencia.
+const SOLID: [&str; 6] = [
+    "panel",
+    "panel-border",
+    "surface",
+    "bg-a",
+    "bg-b",
+    "root-bg",
+];
 
 pub struct Style {
     vars: CssProvider,
@@ -266,8 +301,8 @@ impl Style {
     }
 
     /// `cover` es el color de la carátula que suena, para el resplandor.
-    pub fn apply(&self, theme: Theme, cover: Option<[u8; 3]>) {
-        self.vars.load_from_string(&theme.css(cover));
+    pub fn apply(&self, theme: Theme, cover: Option<[u8; 3]>, is_solid: bool) {
+        self.vars.load_from_string(&theme.css(cover, is_solid));
     }
 }
 
@@ -336,7 +371,7 @@ mod tests {
     #[test]
     fn every_theme_defines_the_same_colors() {
         let names = |t: Theme| {
-            let css = t.css(None);
+            let css = t.css(None, false);
             let mut names: Vec<String> = css
                 .lines()
                 .filter_map(|l| {

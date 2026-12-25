@@ -4,6 +4,7 @@ mod covers;
 mod home;
 mod icon;
 mod lyrics;
+mod more;
 mod row;
 mod theme;
 mod ui;

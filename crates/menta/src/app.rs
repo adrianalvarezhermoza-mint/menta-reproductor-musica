@@ -126,14 +126,14 @@ impl App {
                 let track = self.selected().map(|i| self.visible()[i].clone());
                 self.toggle_like(track);
             }
-            KeyCode::Esc if self.tab == Tab::Local => self.session.local_filter.clear(),
+            KeyCode::Esc if self.tab == Tab::Local => self.session.library_filter.clear(),
             _ => {}
         }
     }
 
     fn open_input(&mut self) {
         if self.tab == Tab::Local {
-            self.session.local_filter.clear();
+            self.session.library_filter.clear();
         } else {
             self.tab = Tab::Discover;
         }
@@ -147,7 +147,7 @@ impl App {
             KeyCode::Backspace => drop(input.pop()),
             KeyCode::Esc => {
                 self.input = None;
-                self.session.local_filter.clear();
+                self.session.library_filter.clear();
                 return;
             }
             KeyCode::Enter => {
@@ -161,7 +161,7 @@ impl App {
         }
         // «Mi música» se filtra según se escribe.
         if self.tab == Tab::Local {
-            self.session.local_filter = input.clone();
+            self.session.library_filter = input.clone();
             self.table().select(Some(0));
         }
     }

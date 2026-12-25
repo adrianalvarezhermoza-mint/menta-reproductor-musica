@@ -107,6 +107,16 @@ impl Store {
         }
     }
 
+    /// Lo último que se ha escuchado: identificador y artista.
+    pub fn recent(&self, n: usize) -> Result<Vec<(String, String)>> {
+        let mut query = self
+            .0
+            .prepare("SELECT id, artist FROM heard ORDER BY at DESC LIMIT ?1")?;
+        query
+            .query_map([n as i64], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
+
     /// Lo que ya no hay que recomendar: escuchado o con ♥.
     pub fn known(&self) -> Result<HashSet<String>> {
         let mut query = self
