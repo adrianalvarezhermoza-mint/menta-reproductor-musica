@@ -1,9 +1,15 @@
 # Estado del proyecto
 
 > **Para la IA:** leer al inicio de cada sesión de este proyecto y actualizar al final.
-> **Última actualización:** 2026-11-18 (tarde)
+> **Última actualización:** 2026-12-24
 
 ## Dónde estamos
+
+- **Rama `nativa`:** reescritura en Rust según `PLAN.md`. Paso 1 hecho (Audius +
+  filtros + `mpv`); sigue el paso 2 (Last.fm, SQLite y Cápsula Anónima).
+  La rama y la etiqueta `v0.7.1` están solo en local, sin subir.
+
+Lo que sigue describe la versión web (rama `main`):
 
 - Versión: **0.7.1**, publicada en <https://github.com/adrianalvarezhermoza-mint/menta-reproductor-musica> (público).
 - Último cambio: claves de API desde la app (botón de llave junto a
