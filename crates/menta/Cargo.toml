@@ -1,0 +1,9 @@
+[package]
+name = "menta"
+description = "Menta en la terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+menta-core = { path = "../menta-core" }

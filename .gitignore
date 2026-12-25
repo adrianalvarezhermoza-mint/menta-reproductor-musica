@@ -30,3 +30,6 @@ instalador/
 
 # Claves de API locales (por si alguien crea .env sin .local)
 .env
+
+# Rust
+/target/
