@@ -335,11 +335,16 @@ fn station_card(index: usize, act: &Act) -> (gtk::Overlay, StationCard) {
     name.set_margin_top(10);
     let tagline = label(station.tagline, &["lema"]);
 
-    let tags = line(5);
+    // De dos en dos: en una sola fila se cortarían.
+    let tags = column(5);
     tags.set_hexpand(true);
     tags.set_valign(Align::End);
-    for tag in station.tags {
-        tags.append(&label(tag, &["etiqueta"]));
+    for pair in station.tags.chunks(2) {
+        let row = line(5);
+        for tag in pair {
+            row.append(&label(tag, &["etiqueta"]));
+        }
+        tags.append(&row);
     }
     let icon = Icon::filled(icon::PLAY, 20);
     let tune = button(
@@ -385,6 +390,19 @@ fn station_card(index: usize, act: &Act) -> (gtk::Overlay, StationCard) {
         .hexpand(true)
         .child(&content)
         .build();
+    if station.id == "lane" {
+        let strip = gtk::Label::builder()
+            .label("☮  ✿  ".repeat(24))
+            .css_classes(["cenefa"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .margin_start(20)
+            .margin_end(20)
+            .margin_bottom(5)
+            .valign(Align::End)
+            .can_target(false)
+            .build();
+        card.add_overlay(&strip);
+    }
     card.add_overlay(&mark);
     card.set_clip_overlay(&mark, true);
     (

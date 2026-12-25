@@ -47,6 +47,9 @@ const NARROW: i32 = 860;
 /// Por debajo de este alto, el logotipo encoge y se esconde el dibujo.
 const LOW: i32 = 700;
 const NOW_COVER: i32 = 48;
+/// Carátula grande de la barra lateral, y su tamaño en ventanas bajas.
+const DOCK_COVER: i32 = 190;
+const DOCK_COVER_LOW: i32 = 140;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -87,6 +90,8 @@ pub struct View {
     cover_id: RefCell<String>,
     is_ticking: Cell<bool>,
     is_narrow: Cell<bool>,
+    height: Cell<i32>,
+    shows_dock: Cell<bool>,
     notice_timer: RefCell<Option<glib::SourceId>>,
     rows: RefCell<Vec<(gtk::ListItem, Row)>>,
 
@@ -101,6 +106,12 @@ pub struct View {
     likes_count: gtk::Label,
     tastes_box: gtk::Box,
     tastes: gtk::Label,
+    tastes_entry: gtk::Entry,
+    tastes_editor: gtk::Popover,
+    dock: gtk::Box,
+    dock_cover: gtk::Overlay,
+    dock_picture: gtk::Picture,
+    dock_source: gtk::Label,
     themes: gtk::Popover,
     theme_options: Vec<(&'static str, gtk::Button)>,
     personalize: gtk::MenuButton,
@@ -134,6 +145,9 @@ pub struct View {
     end: gtk::Label,
     shuffle: gtk::Button,
     lyrics_button: gtk::Button,
+    eye: Icon,
+    eye_button: gtk::Button,
+    speaker: Icon,
     volume: gtk::Scale,
     volume_box: gtk::Box,
     notice: gtk::Label,
@@ -214,6 +228,8 @@ impl View {
             .and_then(|t| Theme::parse(&t))
             .unwrap_or(theme::DEFAULT);
 
+        let shows_dock = session.setting("caratula").is_none_or(|v| v != "no");
+
         // --- barra lateral
         let logo_icon = gtk::Image::from_paintable(
             gdk::Texture::from_bytes(&glib::Bytes::from_static(LOGO))
@@ -233,6 +249,23 @@ impl View {
                 .build(),
         );
         logo.append(&hello);
+
+        // La tarjeta «Sonando desde…» ocupa el sitio del logo mientras hay música.
+        let (dock_cover, dock_picture) = covers::placeholder(DOCK_COVER);
+        let dock_source = label("", &["tenue"]);
+        let dot = gtk::Box::builder()
+            .css_classes(["punto"])
+            .valign(Align::Center)
+            .build();
+        let dock_title = line(6);
+        dock_title.set_margin_start(4);
+        dock_title.append(&dot);
+        dock_title.append(&dock_source);
+        let dock = column(6);
+        dock.add_css_class("sonando");
+        dock.set_visible(false);
+        dock.append(&dock_title);
+        dock.append(&dock_cover);
 
         let menu = column(4);
         let likes_count = label("", &["tenue"]);
@@ -276,6 +309,29 @@ impl View {
         tastes_box.add_css_class("gustos");
         tastes_box.append(&label("Tus gustos", &["fuerte"]));
         tastes_box.append(&tastes);
+        let tastes_entry = gtk::Entry::builder()
+            .placeholder_text("city pop, dub, shoegaze")
+            .width_chars(28)
+            .build();
+        let form = column(8);
+        form.append(&label("Tus géneros, separados por comas", &["fuerte"]));
+        form.append(&tastes_entry);
+        form.append(&label(
+            "Intro guarda. Vacío: los deduzco de tus ♥.",
+            &["tenue"],
+        ));
+        let tastes_editor = gtk::Popover::builder()
+            .child(&form)
+            .position(gtk::PositionType::Top)
+            .build();
+        let edit = gtk::MenuButton::builder()
+            .child(&gtk::Label::new(Some("Editar")))
+            .css_classes(["editar"])
+            .halign(Align::Start)
+            .popover(&tastes_editor)
+            .focusable(false)
+            .build();
+        tastes_box.append(&edit);
 
         let options = column(2);
         let mut theme_options = Vec::new();
@@ -324,6 +380,7 @@ impl View {
         let sidebar = column(18);
         margins(&sidebar, 15);
         sidebar.append(&logo);
+        sidebar.append(&dock);
         sidebar.append(&menu);
         sidebar.append(&foot);
         let sidebar_card = column(0);
@@ -516,16 +573,23 @@ impl View {
         on_click(&shuffle, slot, View::shuffle);
         let lyrics_button = button(&Icon::new(icon::LYRICS, 18), "", &["control"], "Letras (l)");
         on_click(&lyrics_button, slot, View::toggle_lyrics);
+        let eye = Icon::new(icon::EYE, 18);
+        let eye_button = button(&eye, "", &["control"], "Carátula grande (v)");
+        on_click(&eye_button, slot, View::toggle_dock);
         let volume = slider(100.0);
         volume.set_width_request(90);
         volume.set_tooltip_text(Some("Volumen (+ y -)"));
         let volume_box = line(6);
         let speaker = Icon::new(icon::VOLUME, 18);
-        speaker.add_css_class("suave");
-        volume_box.append(&speaker);
+        let mute = button(&speaker, "", &["control"], "Silenciar");
+        on_click(&mute, slot, |v| {
+            v.act(|s| s.set_volume(if s.volume > 0.0 { 0.0 } else { 70.0 }))
+        });
+        volume_box.append(&mute);
         volume_box.append(&volume);
         let right = line(6);
         right.set_halign(Align::End);
+        right.append(&eye_button);
         right.append(&shuffle);
         right.append(&lyrics_button);
         right.append(&volume_box);
@@ -597,6 +661,8 @@ impl View {
             cover_id: RefCell::default(),
             is_ticking: Cell::new(false),
             is_narrow: Cell::new(false),
+            height: Cell::new(0),
+            shows_dock: Cell::new(shows_dock),
             notice_timer: RefCell::default(),
             rows: RefCell::default(),
             window,
@@ -609,6 +675,12 @@ impl View {
             likes_count,
             tastes_box,
             tastes,
+            tastes_entry,
+            tastes_editor,
+            dock,
+            dock_cover,
+            dock_picture,
+            dock_source,
             themes,
             theme_options,
             personalize,
@@ -640,6 +712,9 @@ impl View {
             end,
             shuffle,
             lyrics_button,
+            eye,
+            eye_button,
+            speaker,
             volume,
             volume_box,
             notice,
@@ -781,6 +856,22 @@ impl View {
         self.act(|s| s.set_setting("letras", if is_open { "si" } else { "no" }));
     }
 
+    fn toggle_dock(self: &Rc<Self>) {
+        let shows = !self.shows_dock.get();
+        self.shows_dock.set(shows);
+        self.act(|s| s.set_setting("caratula", if shows { "si" } else { "no" }));
+    }
+
+    /// Guarda los géneros escritos y pide una portada a su medida.
+    fn save_tastes(self: &Rc<Self>) {
+        let text = self.tastes_entry.text();
+        self.tastes_editor.popdown();
+        self.act(|s| {
+            s.set_setting("gustos", text.trim());
+            s.load_home(hour(), true);
+        });
+    }
+
     fn choose_theme(self: &Rc<Self>, name: &str) {
         let theme = match Theme::parse(name) {
             Some(theme) => theme,
@@ -831,6 +922,15 @@ impl View {
             }
             glib::Propagation::Stop
         });
+
+        let handler = later(&slot, View::save_tastes);
+        self.tastes_entry.connect_activate(move |_| handler());
+        let handler = later(&slot, |v| {
+            let tastes = v.session.borrow().tastes().join(", ");
+            v.tastes_entry.set_text(&tastes);
+            v.tastes_entry.grab_focus();
+        });
+        self.tastes_editor.connect_show(move |_| handler());
 
         self.connect_list();
         self.connect_keys();
@@ -945,6 +1045,9 @@ impl View {
 
     /// Devuelve si la tecla era de Menta.
     fn key(self: &Rc<Self>, key: gdk::Key, is_typing: bool) -> bool {
+        if self.tastes_editor.is_visible() {
+            return false;
+        }
         if is_typing {
             if key == gdk::Key::Escape {
                 self.entry.set_text("");
@@ -964,6 +1067,7 @@ impl View {
             gdk::Key::l => self.toggle_lyrics(),
             gdk::Key::m => self.like_playing(),
             gdk::Key::r => self.shuffle(),
+            gdk::Key::v => self.toggle_dock(),
             gdk::Key::n => self.act(Session::next),
             gdk::Key::p => self.act(Session::previous),
             gdk::Key::space => self.act(Session::toggle_pause),
@@ -983,17 +1087,19 @@ impl View {
 
     /// Se acomoda al hueco que le dé Sway.
     fn fit(&self, width: i32, height: i32) {
+        self.height.set(height);
         let logo = if height < LOW { 64 } else { 112 };
         self.logo_icon.set_pixel_size(logo);
         self.hello.set_visible(height >= LOW);
         self.tastes_box
             .set_visible(height >= 560 && !self.is_narrow.get());
+        self.arrange_dock();
 
         let is_narrow = width < NARROW;
         if self.is_narrow.replace(is_narrow) == is_narrow && self.sidebar.width_request() != -1 {
             return;
         }
-        self.logo.set_visible(!is_narrow);
+        self.arrange_dock();
         for item in &self.nav {
             item.name.set_visible(!is_narrow);
             if let Some(content) = item.button.child() {
@@ -1014,6 +1120,23 @@ impl View {
         self.home.set_narrow(is_narrow);
         self.make_room();
         self.personalize.queue_resize();
+    }
+
+    /// La carátula grande o el logo: los dos no caben.
+    fn arrange_dock(&self) {
+        let (is_narrow, height) = (self.is_narrow.get(), self.height.get());
+        let has_track = self.now_cover.get_visible();
+        let shows = self.shows_dock.get() && has_track && !is_narrow && height >= 600;
+        let size = if height < LOW {
+            DOCK_COVER_LOW
+        } else {
+            DOCK_COVER
+        };
+        if let Some(back) = self.dock_cover.child() {
+            back.set_size_request(size, size);
+        }
+        self.dock.set_visible(shows);
+        self.logo.set_visible(!shows && !is_narrow);
     }
 
     /// En estrecho no caben las letras y la lista a la vez.
@@ -1213,6 +1336,33 @@ impl View {
             .set_visible(track.is_some_and(|t| !t.artist.is_empty()));
         self.now_cover.set_visible(track.is_some());
         self.like.set_visible(track.is_some());
+        self.arrange_dock();
+        self.dock_source
+            .set_text(if track.is_some_and(Track::is_local) {
+                "Sonando desde tu música"
+            } else {
+                "Sonando desde Audius"
+            });
+        toggle_class(&self.dock, "pausa", !s.is_playing());
+        self.eye_button
+            .set_visible(track.is_some() && !self.is_narrow.get());
+        toggle_class(&self.eye_button, "puesto", !self.shows_dock.get());
+        self.eye.set(
+            if self.shows_dock.get() {
+                icon::EYE
+            } else {
+                icon::EYE_OFF
+            },
+            false,
+        );
+        self.speaker.set(
+            if s.volume > 0.0 {
+                icon::VOLUME
+            } else {
+                icon::MUTED
+            },
+            false,
+        );
         self.window.set_title(Some(&match track {
             Some(t) => format!("{} — Hierbabuena", t.title),
             None => "Hierbabuena".into(),
@@ -1266,6 +1416,7 @@ impl View {
             return;
         }
         self.cover_id.replace(track.id.clone());
+        self.covers.show(track, DOCK_COVER, &self.dock_picture);
         let weak = Rc::downgrade(self);
         self.covers
             .show_with_color(track, NOW_COVER, &self.now_picture, move |color| {

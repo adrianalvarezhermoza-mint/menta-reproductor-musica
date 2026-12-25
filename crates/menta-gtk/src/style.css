@@ -71,6 +71,14 @@ button:disabled { opacity: 0.4; }
 .nav.abierta icono { color: var(--accent); }
 .gustos { border: 1px solid var(--line); border-radius: 12px; padding: 12px; font-size: 12px; }
 
+.editar { color: var(--accent); font-size: 12px; font-weight: 500; }
+.editar > button { padding: 0; }
+.editar:hover { color: var(--fg); }
+.sonando { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 8px; box-shadow: 0 8px 18px rgb(0 0 0 / 0.2); }
+.sonando .tenue { font-size: 11px; }
+.sonando .punto { background: var(--accent); }
+.sonando.pausa .punto { background: var(--fg-muted); }
+
 /* --- Portada --- */
 .saludo { font-family: "Righteous", sans-serif; font-size: 40px; letter-spacing: 1px; }
 .rutina {
@@ -215,6 +223,7 @@ button:disabled { opacity: 0.4; }
 .sintonizar { background: var(--accent); color: var(--on-accent); padding: 14px; box-shadow: 0 6px 14px rgb(0 0 0 / 0.25); }
 .sintonizar:hover { background: color-mix(in srgb, var(--accent) 85%, white); }
 .adorno { color: color-mix(in srgb, var(--accent) 13%, transparent); }
+.cenefa { color: color-mix(in srgb, var(--accent) 35%, transparent); font-size: 10px; }
 .ecualizador { color: var(--accent); }
 .lofi {
     --fg: #064e3b; --fg-soft: #0f5f49; --fg-muted: #2b6e5a; --accent: #047857; --on-accent: #ffffff;

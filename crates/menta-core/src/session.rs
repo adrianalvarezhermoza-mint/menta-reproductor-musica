@@ -376,8 +376,20 @@ impl Session {
 
     // --- portada ------------------------------------------------------------
 
-    /// Tus géneros: las etiquetas que más se repiten entre tus ♥.
+    /// Tus géneros: los que hayas escrito o, si no, las etiquetas que más se
+    /// repiten entre tus ♥.
     pub fn tastes(&self) -> Vec<String> {
+        let own: Vec<String> = self
+            .setting("gustos")
+            .unwrap_or_default()
+            .split(',')
+            .map(|genre| genre.trim().to_lowercase())
+            .filter(|genre| !genre.is_empty())
+            .take(5)
+            .collect();
+        if !own.is_empty() {
+            return own;
+        }
         // «electronic» y compañía no dicen nada.
         const VAGUE: [&str; 6] = [
             "electronic",
@@ -814,6 +826,10 @@ mod tests {
             tagged("a", &["electronic", "dub"]),
             tagged("b", &["ska", "dub"]),
         ];
+        assert_eq!(s.tastes(), ["dub", "ska"]);
+        s.set_setting("gustos", " City Pop, , dub");
+        assert_eq!(s.tastes(), ["city pop", "dub"]);
+        s.set_setting("gustos", "");
         assert_eq!(s.tastes(), ["dub", "ska"]);
     }
 

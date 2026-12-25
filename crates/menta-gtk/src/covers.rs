@@ -122,7 +122,7 @@ impl Covers {
                 } = job;
                 let id = track.id.clone();
                 let done_wants_color = done.is_some();
-                let wanted = if size > 150 && track.is_local() || done.is_some() {
+                let wanted = if size > 150 && track.is_local() || size > 160 || done.is_some() {
                     Size::Large
                 } else {
                     Size::Small
